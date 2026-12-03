@@ -87,3 +87,19 @@ def test_help_fits_the_canvas_width_and_panel_does_not_cover_the_frame():
     for line in wrap_text(HELP, out.shape[1] - 16):
         assert cv2.getTextSize(line, cv2.FONT_HERSHEY_SIMPLEX, 0.45, 1)[0][0] <= out.shape[1] - 16
     assert " ".join(wrap_text(HELP, out.shape[1] - 16)) == HELP
+
+
+def test_diagram_and_legend_show_centre_colours():
+    from rubikcv.label.ui import HELP, NOTE, _diagram, corner_colours, DIAGRAM_SIZE
+    from rubikcv.palette import COLORS_BGR
+    assert corner_colours("UFR") == (COLORS_BGR["U"], COLORS_BGR["F"], COLORS_BGR["R"])
+    assert "centre colours" in HELP and "not by screen position" in NOTE
+    d = _diagram("UFR")
+    flat = {tuple(px) for px in d.reshape(-1, 3)}
+    for f in "URF":     # the three visible faces are filled with their centre colour
+        assert COLORS_BGR[f] in flat
+    frame = np.full((480, 640, 3), 128, np.uint8)
+    out = draw_labelling(frame, FrameLabels(), SOLVED, default_K(640, 480))
+    panel = out[DIAGRAM_SIZE:480, 640:]
+    swatches = {tuple(px) for px in panel.reshape(-1, 3)}
+    assert {COLORS_BGR["U"], COLORS_BGR["F"], COLORS_BGR["R"]} <= swatches   # legend for next corner UFR

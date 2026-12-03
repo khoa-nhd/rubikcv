@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import cv2
@@ -79,13 +80,14 @@ def append_frame(path, name: str, clip: dict, frame: dict) -> None:
     """Add one accepted frame (and its clip, if new) to the label file; a frame with the same
     (clip, index) is replaced.
 
-    clip: video, state, K, size.  frame: index, corners, pose, visible, hidden, blurred.
+    clip: video, state, K, size, dist (optional, 5 coefficients; zeros if absent).  frame: index, corners, pose, visible, hidden, blurred.
     """
     check_clip(path, name, clip)
     data = load_labels(path)
     data["clips"].setdefault(name, {
         "video": str(clip["video"]), "state": clip["state"],
-        "K": np.asarray(clip["K"], float).tolist(), "size": [int(v) for v in clip["size"]]})
+        "K": np.asarray(clip["K"], float).tolist(), "size": [int(v) for v in clip["size"]],
+        "dist": np.asarray(np.zeros(5) if clip.get("dist") is None else clip["dist"], float).reshape(-1).tolist()})
     pose = frame["pose"]
     data["frames"] = [f for f in data["frames"]
                       if not (f["clip"] == name and f["index"] == int(frame["index"]))]
@@ -95,4 +97,11 @@ def append_frame(path, name: str, clip: dict, frame: dict) -> None:
         "pose": {"R": np.asarray(pose.R, float).tolist(), "t": np.asarray(pose.t, float).tolist()},
         "visible": np.asarray(frame["visible"], bool).tolist(),
         "hidden": [int(i) for i in frame["hidden"]], "blurred": bool(frame["blurred"])})
-    Path(path).write_text(json.dumps(data))
+    path = Path(path)
+    tmp = path.with_name(path.name + ".tmp")      # same directory, so os.replace is atomic
+    try:
+        tmp.write_text(json.dumps(data))
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise

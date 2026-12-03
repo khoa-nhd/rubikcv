@@ -101,3 +101,28 @@ def test_append_frame_replaces_same_clip_index_and_rejects_clip_name_clash(tmp_p
     with pytest.raises(ValueError, match="already has a clip"):
         append_frame(path, "x", dict(clip, state="U" * 54), _frame(30, pose, vis))
     assert len(load_labels(path)["frames"]) == 1
+
+
+def test_append_frame_is_atomic_and_stores_dist(tmp_path, monkeypatch):
+    import os
+    import pytest
+    path = tmp_path / "labels.json"
+    K = default_K(640, 480)
+    pose = look_at_pose((5, 4, 8))
+    vis = visible_facelets(pose, K, (640, 480))
+    dist = [-0.3, 0.1, 0.0, 0.0, 0.0]
+    clip = dict(video="a.mp4", state=SOLVED, K=K, size=(640, 480), dist=dist)
+    append_frame(path, "a", clip, _frame(1, pose, vis))
+    assert load_labels(path)["clips"]["a"]["dist"] == dist
+    before = path.read_text()
+
+    def boom(*a, **k):
+        raise OSError("disk full")
+    monkeypatch.setattr(os, "replace", boom)
+    with pytest.raises(OSError):
+        append_frame(path, "a", clip, _frame(2, pose, vis))
+    assert path.read_text() == before and not list(tmp_path.glob("*.tmp"))
+    monkeypatch.undo()
+    clip2 = dict(video="b.mp4", state=SOLVED, K=K, size=(640, 480))
+    append_frame(path, "b", clip2, _frame(1, pose, vis))
+    assert load_labels(path)["clips"]["b"]["dist"] == [0.0] * 5
