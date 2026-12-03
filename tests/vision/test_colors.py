@@ -53,3 +53,11 @@ def test_update_moves_centers_only_for_seen_classes():
     assert not np.allclose(clf.centers[i], before[i])
     others = [k for k in range(6) if k != i]
     assert np.allclose(clf.centers[others], before[others])
+
+
+def test_bgr_to_lab_rounds_and_clips_float_input():
+    from rubikcv.vision.colors import bgr_to_lab
+
+    got = bgr_to_lab(np.array([[256.4, -3.0, 99.6]]))
+    want = bgr_to_lab(np.array([[255, 0, 100]], np.uint8))
+    assert np.allclose(got, want)

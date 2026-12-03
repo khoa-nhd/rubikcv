@@ -10,15 +10,15 @@ FACES = "URFDLB"
 L_WEIGHT = 0.5
 
 
+def _to_u8(c) -> np.ndarray:
+    return np.clip(np.round(np.asarray(c, dtype=float)), 0, 255).astype(np.uint8)
+
+
 def bgr_to_lab(bgr) -> np.ndarray:
-    a = np.asarray(bgr, dtype=np.uint8).reshape(-1, 1, 3)
+    a = _to_u8(bgr).reshape(-1, 1, 3)
     if a.shape[0] == 0:
         return np.zeros((0, 3), np.float32)
     return cv2.cvtColor(a, cv2.COLOR_BGR2Lab).reshape(-1, 3).astype(np.float32)
-
-
-def _to_u8(c) -> np.ndarray:
-    return np.clip(np.round(np.asarray(c, dtype=float)), 0, 255).astype(np.uint8)
 
 
 class ColorClassifier:
