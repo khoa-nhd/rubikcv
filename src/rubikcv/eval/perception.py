@@ -10,6 +10,9 @@ Rules:
   counted facelets that are NaN is reported as `unknown_rate`.
 * Blurred vs still: the label's `blurred` flag if the frame has one; otherwise a frame is blurred
   when the variance of the Laplacian of its grey crop is below BLUR_LAPLACIAN_VAR.
+* Strict figures (`colour_acc_*_strict`, the gate number): every counted facelet is in the
+  denominator; unknown (NaN) facelets, and all counted facelets of a pose-fail frame, are wrong.
+  A model cannot pass by abstaining.  `gate(report)` decides the M1 targets.
 * `colour_acc_gt_pose` pools the colours read with the *label* pose, isolating segmentation.
 * `pose_fail_rate`: fraction of frames where the predicted pose is None or its rotation error versus
   the label pose exceeds POSE_FAIL_DEG.
@@ -49,11 +52,16 @@ class Report:
     ms_p95: float
     unknown_rate: float = 0.0
     n_frames: int = 0
+    colour_acc_still_strict: float = float("nan")
+    colour_acc_blurred_strict: float = float("nan")
+    n_still: int = 0
+    n_blurred: int = 0
 
     def __str__(self) -> str:
         lines = [f"frames                {self.n_frames}",
-                 f"colour acc still      {self.colour_acc_still:.2%}",
-                 f"colour acc blurred    {self.colour_acc_blurred:.2%}",
+                 f"frames still/blurred {self.n_still} / {self.n_blurred}",
+                 f"colour acc still      {self.colour_acc_still:.2%}   strict {self.colour_acc_still_strict:.2%}",
+                 f"colour acc blurred    {self.colour_acc_blurred:.2%}   strict {self.colour_acc_blurred_strict:.2%}",
                  f"colour acc gt pose    {self.colour_acc_gt_pose:.2%}",
                  f"unknown rate          {self.unknown_rate:.2%}",
                  f"corner err median     {self.corner_err_median_px:.2f} px",
@@ -64,6 +72,28 @@ class Report:
         for i, row in enumerate(self.confusion):
             lines.append(f"{FACES[i]:>5} " + " ".join(f"{int(v):>5}" for v in row))
         return "\n".join(lines)
+
+
+GATE_TARGETS = (("colour_strict_still", ">=", 0.97), ("corner_err_median_px", "<=", 4.0),
+                ("ms_p95", "<=", 15.0))
+
+
+def gate(r: Report) -> dict[str, tuple[float, float, str]]:
+    """M1 gate: target -> (measured, threshold, "PASS"/"FAIL"). NaN measurements fail."""
+    measured = {"colour_strict_still": r.colour_acc_still_strict,
+                "corner_err_median_px": r.corner_err_median_px, "ms_p95": r.ms_p95}
+    out = {}
+    for name, op, thr in GATE_TARGETS:
+        m = float(measured[name])
+        ok = (m >= thr) if op == ">=" else (m <= thr)
+        out[name] = (m, thr, "PASS" if ok else "FAIL")
+    return out
+
+
+def format_gate(g: dict[str, tuple[float, float, str]]) -> str:
+    ops = {n: op for n, op, _ in GATE_TARGETS}
+    return "\n".join(["M1 gate"] + [f"  {n:<22} {m:>8.3f}  (target {ops[n]} {t:g})  {v}"
+                                   for n, (m, t, v) in g.items()])
 
 
 def _rot_err_deg(a: np.ndarray, b: np.ndarray) -> float:
@@ -134,6 +164,8 @@ def _draw_worst(img, box, p, pose, K, true_idx, pred_idx, counted) -> np.ndarray
 def evaluate(labels: dict, perceiver, worst_dir: Path | None = None) -> Report:
     caps: dict = {}
     hit = {"still": [0, 0], "blurred": [0, 0], "gt": [0, 0]}      # [correct, counted]
+    strict = {"still": [0, 0], "blurred": [0, 0]}                 # unknown / pose-fail count as wrong
+    n_by = {"still": 0, "blurred": 0}
     n_unknown = n_counted = 0
     confusion = np.zeros((6, 6), int)
     corner_errs: list[float] = []
@@ -163,8 +195,8 @@ def evaluate(labels: dict, perceiver, worst_dir: Path | None = None) -> Report:
                 q = p.corners[CORNERS.index(n)]
                 corner_errs.append(float(np.linalg.norm(q - v)) if not np.isnan(q).any() else np.inf)
             # pose
-            if p.pose is None or _rot_err_deg(p.pose.R, lpose.R) > POSE_FAIL_DEG:
-                pose_fail += 1
+            failed = p.pose is None or _rot_err_deg(p.pose.R, lpose.R) > POSE_FAIL_DEG
+            pose_fail += int(failed)
             # colours with the predicted pose
             pred = np.full(54, -1)
             if p.pose is not None:
@@ -174,7 +206,13 @@ def evaluate(labels: dict, perceiver, worst_dir: Path | None = None) -> Report:
             n_counted += int(counted.sum())
             n_unknown += int((counted & (pred < 0)).sum())
             use = counted & (pred >= 0)
-            bucket = hit["blurred" if blurred else "still"]
+            key = "blurred" if blurred else "still"
+            n_by[key] += 1
+            sb = strict[key]
+            if not failed:
+                sb[0] += int((pred[counted] == true_idx[counted]).sum())
+            sb[1] += int(counted.sum())
+            bucket = hit[key]
             bucket[0] += int((pred[use] == true_idx[use]).sum())
             bucket[1] += int(use.sum())
             np.add.at(confusion, (true_idx[use], pred[use]), 1)
@@ -207,4 +245,6 @@ def evaluate(labels: dict, perceiver, worst_dir: Path | None = None) -> Report:
         corner_err_median_px=float(np.median(corner_errs)) if corner_errs else float("nan"),
         pose_fail_rate=pose_fail / len(frames) if frames else float("nan"),
         confusion=confusion, ms_p50=float(np.percentile(ms_a, 50)), ms_p95=float(np.percentile(ms_a, 95)),
-        unknown_rate=n_unknown / n_counted if n_counted else float("nan"), n_frames=len(frames))
+        unknown_rate=n_unknown / n_counted if n_counted else float("nan"), n_frames=len(frames),
+        colour_acc_still_strict=rate(strict["still"]), colour_acc_blurred_strict=rate(strict["blurred"]),
+        n_still=n_by["still"], n_blurred=n_by["blurred"])

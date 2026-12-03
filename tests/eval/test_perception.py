@@ -3,7 +3,7 @@ import numpy as np
 import pytest
 
 from rubikcv.cube.model import SOLVED, apply_moves
-from rubikcv.eval.perception import BLUR_LAPLACIAN_VAR, Report, _box, evaluate
+from rubikcv.eval.perception import BLUR_LAPLACIAN_VAR, Report, _box, evaluate, format_gate, gate
 from rubikcv.label.core import append_frame, load_labels, pose_from_corners
 from rubikcv.sim.synth import default_K, look_at_pose
 from rubikcv.vision.perceive import Perception
@@ -120,3 +120,51 @@ def test_box_is_a_scaled_square():
     x0, y0, x1, y1 = _box(np.array([[100.0, 100.0], [200.0, 150.0]]))
     assert abs((x1 - x0) - 135.0) < 1e-6 and abs((y1 - y0) - 135.0) < 1e-6
     assert abs((x0 + x1) / 2 - 150) < 1e-6
+
+
+class AbstainingPerceiver:
+    """Gets the pose and corners right but reports every pixel as 'hand', so every facelet is unknown."""
+
+    def __init__(self, inner, no_pose=False):
+        self.inner, self.no_pose = inner, no_pose
+
+    def run(self, frame_bgr, box, K):
+        p = self.inner.run(frame_bgr, box, K)
+        prob = np.zeros_like(p.seg_prob)
+        prob[0] = 1.0
+        return Perception(corners=p.corners, pose=None if self.no_pose else p.pose, seg_prob=prob,
+                          crop_to_frame=p.crop_to_frame, block=15, block_prob=1.0, angle=0.0, ms=p.ms)
+
+
+def test_abstaining_cannot_pass_the_strict_colour_gate(synth_labels):
+    labels, perc, _ = synth_labels
+    honest = evaluate(labels, perc)
+    assert honest.colour_acc_still_strict == 1.0 and honest.n_still + honest.n_blurred == 10
+    assert honest.n_still == 10 and honest.n_blurred == 0
+    assert all(v[2] == "PASS" for v in gate(honest).values())
+    rep = evaluate(labels, AbstainingPerceiver(perc))
+    assert rep.unknown_rate == 1.0 and np.isnan(rep.colour_acc_still)      # the lenient figure is blind to it
+    assert rep.colour_acc_still_strict == 0.0
+    g = gate(rep)
+    assert g["colour_strict_still"][2] == "FAIL" and g["colour_strict_still"][1] == 0.97
+    assert g["corner_err_median_px"][2] == "PASS" and g["ms_p95"][2] == "PASS"
+    assert "FAIL" in format_gate(g)
+    nopose = evaluate(labels, AbstainingPerceiver(perc, no_pose=True))
+    assert nopose.pose_fail_rate == 1.0 and nopose.colour_acc_still_strict == 0.0
+
+
+def test_strict_counts_pose_failure_frames_as_wrong(synth_labels):
+    labels, perc, _ = synth_labels
+    perc.pose_override = look_at_pose((-6, 3, -7))
+    try:
+        rep = evaluate(labels, perc)
+    finally:
+        perc.pose_override = None
+    assert rep.pose_fail_rate == 1.0 and rep.colour_acc_still_strict == 0.0
+
+
+def test_gate_thresholds_and_nan():
+    r = Report(0.99, 0.9, 0.99, 3.9, 0.0, np.zeros((6, 6), int), 5.0, 14.9, colour_acc_still_strict=0.97)
+    assert [v[2] for v in gate(r).values()] == ["PASS", "PASS", "PASS"]
+    r.corner_err_median_px, r.ms_p95, r.colour_acc_still_strict = 4.1, 15.1, float("nan")
+    assert [v[2] for v in gate(r).values()] == ["FAIL", "FAIL", "FAIL"]

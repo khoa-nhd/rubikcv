@@ -365,7 +365,7 @@ def cmd_label(a) -> None:
 
 
 def cmd_eval_perception(a) -> None:
-    from .eval.perception import evaluate
+    from .eval.perception import evaluate, format_gate, gate
     from .label.core import load_labels
     from .vision.perceive import Perceiver
     labels = load_labels(a.labels)
@@ -376,6 +376,7 @@ def cmd_eval_perception(a) -> None:
     except FileNotFoundError as e:
         raise SystemExit(str(e))
     print(rep)
+    print(format_gate(gate(rep)))
 
 
 def cmd_synth_dataset(a) -> None:
