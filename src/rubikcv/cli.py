@@ -24,6 +24,7 @@ from .vision.camera import (Intrinsics, LatestFrameReader, load_intrinsics, open
 
 CAMERA_JSON = "config/camera.json"
 WINDOW = "rubikcv"
+CAMERA_START_TIMEOUT = 3.0      # seconds to wait for the first camera frame in `record`
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -297,27 +298,61 @@ def cmd_calibrate(a) -> None:
     print(f"wrote {a.out} ({len(shots)} images, {intr.size[0]}x{intr.size[1]})")
 
 
+def _first_frame(cap, camera: int):
+    """Retry cap.read() for CAMERA_START_TIMEOUT seconds; exit 1 with a hint if no frame comes."""
+    deadline = time.monotonic() + CAMERA_START_TIMEOUT
+    while True:
+        if cap.isOpened():
+            ok, frame = cap.read()
+            if ok and frame is not None:
+                return frame
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(0.1)
+    _log(f"cannot read camera {camera}: no frame received. Check Windows Settings > "
+         "Privacy & security > Camera, and that no other app is using the camera.")
+    raise SystemExit(1)
+
+
 def cmd_record(a) -> None:
+    Path(a.out).parent.mkdir(parents=True, exist_ok=True)
     cap = open_camera(a.camera)
     writer = None
+    count = 0
+    fps = 30.0
     try:
+        frame = _first_frame(cap, a.camera)
+        fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+        writer = cv2.VideoWriter(a.out, cv2.VideoWriter_fourcc(*"mp4v"), fps,
+                                 (frame.shape[1], frame.shape[0]))
+        if not writer.isOpened():
+            _log(f"cannot create {a.out} (check the folder and that the name ends in .mp4)")
+            raise SystemExit(1)
         while True:
+            writer.write(frame)                 # the file gets the clean frame
+            count += 1
+            preview = frame.copy()
+            cv2.putText(preview, "REC  q: stop", (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.8,
+                        (0, 0, 255), 2)
+            cv2.imshow(WINDOW, preview)
+            key = cv2.waitKey(1) & 0xFF
+            if key in (ord("q"), 27) or cv2.getWindowProperty(WINDOW, cv2.WND_PROP_VISIBLE) < 1:
+                break
             ok, frame = cap.read()
             if not ok:
+                _log("camera stopped delivering frames; saving what was recorded")
                 break
-            if writer is None:
-                fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
-                writer = cv2.VideoWriter(a.out, cv2.VideoWriter_fourcc(*"mp4v"), fps,
-                                         (frame.shape[1], frame.shape[0]))
-            writer.write(frame)
-            cv2.imshow(WINDOW, frame)
-            if cv2.waitKey(1) & 0xFF in (ord("q"), 27):
-                break
+    except KeyboardInterrupt:
+        pass
     finally:
         cap.release()
         if writer is not None:
-            writer.release()
+            writer.release()                    # finalises the mp4
         cv2.destroyAllWindows()
+    if writer is None:
+        return
+    size_mb = Path(a.out).stat().st_size / (1024 * 1024)
+    print(f"saved {a.out}: {count} frames, {count / fps:.1f} s, {size_mb:.2f} MB")
 
 
 def cmd_eval(a) -> None:

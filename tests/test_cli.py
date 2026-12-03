@@ -93,3 +93,86 @@ def test_scramble_and_label_parsing(capsys):
 def test_eval_perception_args():
     a = build_parser().parse_args(["eval-perception", "l.json", "--model", "m.onnx", "--worst", "w"])
     assert (a.command, a.labels, a.model, a.worst) == ("eval-perception", "l.json", "m.onnx", "w")
+
+
+class _FakeCap:
+    def __init__(self, frames):
+        self.frames = list(frames)
+        self.released = False
+
+    def isOpened(self):
+        return True
+
+    def read(self):
+        if self.frames:
+            return True, self.frames.pop(0)
+        return False, None
+
+    def get(self, prop):
+        return 10.0
+
+    def release(self):
+        self.released = True
+
+
+class _FakeWriter:
+    instances = []
+
+    def __init__(self, path, fourcc, fps, size):
+        self.path = path
+        self.written = 0
+        self.released = False
+        _FakeWriter.instances.append(self)
+
+    def isOpened(self):
+        return True
+
+    def write(self, frame):
+        self.written += 1
+
+    def release(self):
+        self.released = True
+        with open(self.path, "wb") as f:      # stands in for the finalised mp4
+            f.write(b"x" * 1024)
+
+
+def _patch_record(monkeypatch, cap, window_visible=(1,)):
+    import numpy as np
+
+    from rubikcv import cli
+    seq = list(window_visible)
+    _FakeWriter.instances = []
+    monkeypatch.setattr(cli, "open_camera", lambda index, *a, **k: cap)
+    monkeypatch.setattr(cli.cv2, "VideoWriter", _FakeWriter)
+    monkeypatch.setattr(cli.cv2, "imshow", lambda *a, **k: None)
+    monkeypatch.setattr(cli.cv2, "waitKey", lambda *a, **k: 255)
+    monkeypatch.setattr(cli.cv2, "destroyAllWindows", lambda: None)
+    monkeypatch.setattr(cli.cv2, "getWindowProperty",
+                        lambda *a, **k: seq.pop(0) if len(seq) > 1 else seq[0])
+    monkeypatch.setattr(cli, "CAMERA_START_TIMEOUT", 0.3)
+    return cli, np
+
+
+def test_record_camera_without_frames_exits_and_writes_nothing(tmp_path, monkeypatch, capsys):
+    cli, _ = _patch_record(monkeypatch, _FakeCap([]))
+    out = tmp_path / "sub" / "clip.mp4"
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["record", "--out", str(out)])
+    assert exc.value.code == 1
+    err = capsys.readouterr().err
+    assert "cannot read camera" in err and "Privacy & security > Camera" in err
+    assert not out.exists() and _FakeWriter.instances == []
+    assert (tmp_path / "sub").is_dir()           # the output folder is still created
+
+
+def test_record_window_close_releases_writer_and_prints_summary(tmp_path, monkeypatch, capsys):
+    import numpy as np
+    frames = [np.zeros((48, 64, 3), np.uint8) for _ in range(3)]
+    # first getWindowProperty call reports the window closed (X button)
+    cli, _ = _patch_record(monkeypatch, _FakeCap(frames), window_visible=(0,))
+    out = tmp_path / "clip.mp4"
+    cli.main(["record", "--out", str(out)])
+    (writer,) = _FakeWriter.instances
+    assert writer.released and writer.written == 1
+    assert out.exists()
+    assert capsys.readouterr().out.startswith(f"saved {out}: 1 frames, 0.1 s, 0.00 MB")
