@@ -4,8 +4,10 @@ from __future__ import annotations
 import argparse
 import asyncio
 import queue
+import sys
 import threading
 import time
+import traceback
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
@@ -106,6 +108,29 @@ def _intrinsics(size: tuple[int, int]) -> Intrinsics:
 
 
 # --- pipeline + server loop ---------------------------------------------------------------
+def _log(msg: str) -> None:
+    print(msg, file=sys.stderr, flush=True)
+
+
+def _report_broadcast(fut) -> None:
+    """Done-callback for a scheduled broadcast: log its exception instead of dropping it."""
+    if fut.cancelled():
+        return
+    exc = fut.exception()
+    if exc is not None:
+        _log(f"broadcast failed: {exc!r}")
+
+
+def _safe_process(pipeline: Pipeline, frame, ts: float) -> list[dict]:
+    """pipeline.process; an exception is logged and the frame skipped (the server keeps
+    running)."""
+    try:
+        return pipeline.process(frame, ts)
+    except Exception:
+        _log(f"frame at {ts:.3f} s failed, skipped\n{traceback.format_exc()}")
+        return []
+
+
 def serve_pipeline(pipeline: Pipeline, make_frames: Callable[[threading.Event], Iterator],
                    initial: list[dict], host: str, port: int, show: bool,
                    wait_client: bool = False,
@@ -124,7 +149,8 @@ def serve_pipeline(pipeline: Pipeline, make_frames: Callable[[threading.Event], 
 
         def emit(evs):
             for ev in evs:
-                asyncio.run_coroutine_threadsafe(server.broadcast(ev), loop)
+                fut = asyncio.run_coroutine_threadsafe(server.broadcast(ev), loop)
+                fut.add_done_callback(_report_broadcast)
 
         def play() -> bool:
             """One pass over the frames; False if the user quit."""
@@ -132,7 +158,7 @@ def serve_pipeline(pipeline: Pipeline, make_frames: Callable[[threading.Event], 
                 while not commands.empty():
                     cmd = commands.get()
                     emit(pipeline.start_scan() if cmd == "start_scan" else pipeline.reset())
-                emit(pipeline.process(frame, ts))
+                emit(_safe_process(pipeline, frame, ts))
                 if show:
                     cv2.imshow(WINDOW, draw_overlay(frame, pipeline.last_debug))
                     key = cv2.waitKey(1) & 0xFF

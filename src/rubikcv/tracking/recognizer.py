@@ -192,8 +192,7 @@ class MoveRecognizer:
         return out
 
     def _step_turning(self, turn, ts, out):
-        near_zero = _near_k(self._angle) == (0, _near_k(self._angle)[1]) and \
-            abs(self._angle) <= SNAP_TOL
+        near_zero = abs(self._angle) <= SNAP_TOL
         if turn is not None and turn.face != self._face and near_zero:
             self._enter_idle(out)
             self._step_idle(turn, {}, ts, out)

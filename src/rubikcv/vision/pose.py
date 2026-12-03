@@ -299,10 +299,18 @@ def track_pose(stickers: list[Sticker], labels, prev: Pose, facelets: str,
                intr: Intrinsics) -> PoseResult | None:
     """Refine `prev` against detected stickers; the inliers are the cube body.
 
+    Matching (_match) pairs detections with projected stickers by position and colour: a
+    detection whose label disagrees with `facelets` is never an inlier, so the inliers agree
+    with the believed state by construction and disagreeing stickers end up in `outliers`
+    (use observe_facelets to read colours by position only, e.g. for the colour check).
     Hypotheses: no layer turned, or one of the 6 outer layers turned (its 21 stickers are
-    excluded from matching and fitting). Each is fitted from prev and scored by its precise
-    support; a fit that is another fit with one layer turned (see _turned_layer) never wins,
-    so the body pose is kept even when the turning layer has more visible stickers.
+    excluded from matching and fitting). Each runs TRACK_ITERS match -> PnP rounds from prev
+    (RANSAC in the first) and is scored by its precise support. A no-turn fit that matches
+    cleanly (every match an inlier, mean error under CLEAN_PX) and is not one layer swung at
+    least LONE_TURN_DEG away from prev is returned at once. Otherwise a fit that is another
+    fit with one layer turned (see _turned_layer), or one layer swung away from prev, never
+    wins, so the body pose is kept even when the turning layer has more visible stickers;
+    excluded_layer names the layer seen turning against the chosen fit.
     """
     if len(stickers) < MIN_INLIERS:
         return None
@@ -315,7 +323,8 @@ def track_pose(stickers: list[Sticker], labels, prev: Pose, facelets: str,
         fit = _fit_hypothesis(stickers, centers, labels, facelets, prev_r, prev_t, intr, allowed)
         if fit is None:
             continue
-        if layer is None and len(fit.inliers) == fit.n_matched and fit.mean_err < CLEAN_PX                 and not _turn_faces(prev_R, fit, LONE_TURN_DEG):
+        if layer is None and len(fit.inliers) == fit.n_matched and fit.mean_err < CLEAN_PX \
+                and not _turn_faces(prev_R, fit, LONE_TURN_DEG):
             # every match fits precisely and it is not one layer swung away from prev:
             # nothing is turning, skip the layer hypotheses
             outliers = [k for k in range(len(stickers)) if k not in fit.inliers]

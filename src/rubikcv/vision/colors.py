@@ -4,9 +4,9 @@ from __future__ import annotations
 import cv2
 import numpy as np
 
-from rubikcv.sim.synth import COLORS_BGR
+from ..cube.geometry import FACES
+from ..palette import COLORS_BGR
 
-FACES = "URFDLB"
 L_WEIGHT = 0.5
 
 

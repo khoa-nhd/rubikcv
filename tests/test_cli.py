@@ -46,3 +46,34 @@ def test_eval_args():
         "eval", "c.mp4", "c.moves.txt", "U" * 54, "config/camera.json", False)
     assert build_parser().parse_args(["eval", "c.mp4", "l.txt", "--state", "U" * 54,
                                       "--no-merge"]).no_merge
+
+
+def test_safe_process_logs_and_skips_a_failing_frame(capsys):
+    from rubikcv.cli import _safe_process
+
+    class Boom:
+        def process(self, frame, ts):
+            raise RuntimeError("bad frame")
+
+    class Fine:
+        def process(self, frame, ts):
+            return [{"type": "x"}]
+
+    assert _safe_process(Boom(), None, 1.5) == []
+    err = capsys.readouterr().err
+    assert "1.500" in err and "bad frame" in err
+    assert _safe_process(Fine(), None, 0.0) == [{"type": "x"}]
+
+
+def test_broadcast_errors_are_logged(capsys):
+    from concurrent.futures import Future
+
+    from rubikcv.cli import _report_broadcast
+    ok, bad, gone = Future(), Future(), Future()
+    ok.set_result(None)
+    bad.set_exception(ConnectionError("client vanished"))
+    gone.cancel()
+    for f in (ok, bad, gone):
+        _report_broadcast(f)
+    err = capsys.readouterr().err
+    assert err.count("broadcast failed") == 1 and "client vanished" in err

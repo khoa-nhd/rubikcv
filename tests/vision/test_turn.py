@@ -75,3 +75,20 @@ def test_estimate_turn_runtime_under_30ms():
     for _ in range(10):
         estimate_turn(st, labels, res, fl, INTR)
     assert (time.perf_counter() - t0) / 10 < 0.030
+
+
+def test_undistort_inverts_projection_with_distortion():
+    import cv2
+    from rubikcv.vision.turn import _undistort
+    dist = np.array([-0.25, 0.08, 0.001, -0.002, 0.0])
+    intr = Intrinsics(K=K, dist=dist, size=SIZE)
+    rng = np.random.default_rng(0)
+    pts = np.column_stack([rng.uniform(-0.4, 0.4, 50), rng.uniform(-0.3, 0.3, 50), np.ones(50)])
+    zero = np.zeros(3)
+    distorted, _ = cv2.projectPoints(pts, zero, zero, K, dist)
+    ideal, _ = cv2.projectPoints(pts, zero, zero, K, np.zeros(5))
+    got = _undistort(distorted.reshape(-1, 2), intr)
+    assert np.abs(got - ideal.reshape(-1, 2)).max() < 0.05
+    # no distortion: returned unchanged
+    xy = ideal.reshape(-1, 2)
+    assert _undistort(xy, INTR) is xy

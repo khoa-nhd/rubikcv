@@ -7,11 +7,7 @@ import cv2
 import numpy as np
 
 from ..cube.geometry import NORMALS, layer_mask, move_rotation, sticker_corners, sticker_normals
-
-COLORS_BGR = {
-    "U": (245, 245, 245), "R": (40, 30, 200), "F": (60, 170, 20),
-    "D": (30, 220, 240), "L": (20, 120, 250), "B": (170, 70, 10),
-}
+from ..palette import COLORS_BGR
 BODY_BGR = (20, 20, 20)
 BODY_HALF = 0.49
 VISIBLE_FRACTION = 0.3

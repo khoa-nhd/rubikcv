@@ -5,7 +5,7 @@ from __future__ import annotations
 import cv2
 import numpy as np
 
-from .sim.synth import COLORS_BGR
+from .palette import COLORS_BGR
 
 _AXES = np.array([[0, 0, 0], [2.2, 0, 0], [0, 2.2, 0], [0, 0, 2.2]], np.float64)
 _AXIS_BGR = [(0, 0, 255), (0, 255, 0), (255, 0, 0)]   # x red, y green, z blue

@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "rubikcv"
 version = "0.1.0"
 requires-python = ">=3.10"
-dependencies = ["opencv-python", "numpy", "scipy", "websockets"]
+dependencies = ["opencv-python", "numpy", "scipy", "websockets>=13"]
 
 [project.scripts]
 rubikcv = "rubikcv.cli:main"

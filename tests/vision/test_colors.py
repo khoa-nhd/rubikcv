@@ -61,3 +61,13 @@ def test_bgr_to_lab_rounds_and_clips_float_input():
     got = bgr_to_lab(np.array([[256.4, -3.0, 99.6]]))
     want = bgr_to_lab(np.array([[255, 0, 100]], np.uint8))
     assert np.allclose(got, want)
+
+
+def test_default_palette_lives_outside_sim():
+    import rubikcv.palette as palette
+    import rubikcv.sim.synth as synth
+    from rubikcv.vision.colors import bgr_to_lab
+    assert synth.COLORS_BGR is palette.COLORS_BGR
+    clf = ColorClassifier()
+    want = bgr_to_lab(np.array([palette.COLORS_BGR[f] for f in FACES]))
+    assert np.allclose(clf.centers, want)

@@ -72,7 +72,7 @@ Client gửi: `{"cmd":"start_scan"}`, `{"cmd":"reset"}`.
 ### Hiển thị 3D (Three.js)
 
 - **Vật liệu và hình khối:** 26 viên RoundedBox (cạnh 0.98, bán kính bo 0.1), thân nhựa đen `#111111`, MeshPhysical với roughness 0.4 và clearcoat 0.3. Sticker là hình vuông bo góc cạnh 0.86, bán kính bo 0.12, ép đùn dày 0.01, roughness 0.25, clearcoat 0.6. Màu chuẩn: W `#F5F5F5`, Y `#FFD500`, G `#009B48`, B `#0046AD`, R `#B71234`, O `#FF5800`.
-- **Ánh sáng:** RoomEnvironment (PMREM), một đèn chính đổ bóng, tone mapping ACESFilmic, mặt đất dùng ShadowMaterial.
+- **Ánh sáng:** RoomEnvironment (PMREM), một đèn chính đổ bóng, tone mapping Neutral (`NeutralToneMapping`; sai khác so với ACESFilmic ban đầu, đã được duyệt, để giữ màu sticker bão hòa — commit 0d89e71), mặt đất dùng ShadowMaterial.
 - **Độ mượt:** render 60 fps trong khi CV chạy khoảng 30 fps. Tư thế slerp về mục tiêu với τ = 50 ms. Góc tầng tiến về mục tiêu với τ = 40 ms. Khi nhận `move`, hoàn tất về góc chính xác trong 90 ms (ease-out) rồi bake vị trí các viên.
 - **Tương tác:** có OrbitControls để kéo xem. Có chế độ demo bằng bàn phím khi không có backend.
 
