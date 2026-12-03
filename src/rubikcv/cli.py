@@ -1,4 +1,4 @@
-"""`rubikcv` command line: run | calibrate | replay | record | eval."""
+"""`rubikcv` command line: run | calibrate | replay | record | eval | scramble | label."""
 from __future__ import annotations
 
 import argparse
@@ -66,6 +66,15 @@ def build_parser() -> argparse.ArgumentParser:
     ev.add_argument("--calib", default=CAMERA_JSON)
     ev.add_argument("--no-merge", action="store_true",
                     help='compare moves as recognised, without merging "X X" into "X2"')
+
+    sc = sub.add_parser("scramble", help="print a seeded 25-move scramble and the resulting state")
+    sc.add_argument("--seed", type=int, required=True)
+
+    lb = sub.add_parser("label", help="click cube corners on video frames to build labels.json")
+    lb.add_argument("video", help="video file or still image")
+    lb.add_argument("--state", required=True, help="54-char facelet state of the cube in the clip")
+    lb.add_argument("--every", type=int, default=15, help="label every Nth frame")
+    lb.add_argument("--out", default="labels.json")
     return p
 
 
@@ -321,10 +330,32 @@ def cmd_eval(a) -> None:
     print(json.dumps(r))
 
 
+def cmd_scramble(a) -> None:
+    from .label.core import scramble
+    moves, state = scramble(a.seed)
+    print(moves)
+    print(state)
+
+
+def cmd_label(a) -> None:
+    from .label.ui import label_video
+    if len(a.state) != 54 or a.every < 1:
+        raise SystemExit("--state must be 54 characters and --every at least 1")
+    cap = cv2.VideoCapture(a.video)
+    size = (int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)))
+    cap.release()
+    if size[0] == 0:
+        raise SystemExit(f"cannot open {a.video}")
+    intr = _intrinsics(size)
+    n = label_video(a.video, a.state, a.every, a.out, intr.K, intr.dist, size)
+    print(f"accepted {n} frames into {a.out}")
+
+
 def main(argv=None) -> None:
     a = build_parser().parse_args(argv)
     {"run": cmd_run, "calibrate": cmd_calibrate, "replay": cmd_replay,
-     "record": cmd_record, "eval": cmd_eval}[a.command](a)
+     "record": cmd_record, "eval": cmd_eval, "scramble": cmd_scramble,
+     "label": cmd_label}[a.command](a)
 
 
 if __name__ == "__main__":

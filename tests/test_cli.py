@@ -77,3 +77,14 @@ def test_broadcast_errors_are_logged(capsys):
         _report_broadcast(f)
     err = capsys.readouterr().err
     assert err.count("broadcast failed") == 1 and "client vanished" in err
+
+
+def test_scramble_and_label_parsing(capsys):
+    from rubikcv.cli import main
+    main(["scramble", "--seed", "1"])
+    moves, state = capsys.readouterr().out.splitlines()
+    assert len(moves.split()) == 25 and len(state) == 54
+    a = build_parser().parse_args(["label", "v.mp4", "--state", "U" * 54])
+    assert (a.command, a.every, a.out) == ("label", 15, "labels.json")
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(["label", "v.mp4"])
