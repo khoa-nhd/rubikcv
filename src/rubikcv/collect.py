@@ -18,7 +18,7 @@ from .cube.model import SOLVED, apply_moves
 from .label.core import scramble
 from .palette import COLORS_BGR
 
-SCRAMBLE_MOVES = 20
+SCRAMBLE_MOVES = 10
 COUNTDOWN_S = 3.0
 REDO_WINDOW_S = 3.0
 MIN_REC_S = 3.0
@@ -53,17 +53,18 @@ def next_clip_number(out: Path, entries: list[dict]) -> int:
     return max(nums, default=0) + 1
 
 
-def make_scramble(state: str, seed: int) -> tuple[str, str]:
-    """A fresh SCRAMBLE_MOVES-move scramble applied to `state`: (moves, resulting state)."""
-    moves = " ".join(scramble(seed)[0].split()[:SCRAMBLE_MOVES])
+def make_scramble(state: str, seed: int, count: int = SCRAMBLE_MOVES) -> tuple[str, str]:
+    """A fresh `count`-move scramble applied to `state`: (moves, resulting state)."""
+    moves = " ".join(scramble(seed)[0].split()[:count])
     return moves, apply_moves(state, moves)
 
 
 # --- state machine (pure) -----------------------------------------------------------------
 class Session:
-    def __init__(self, out: Path, n: int = 0, seconds: float | None = None, seed_fn=None):
+    def __init__(self, out: Path, n: int = 0, seconds: float | None = None, seed_fn=None,
+                 moves: int = SCRAMBLE_MOVES):
         """n = 0: keep going until quit. seconds = optional maximum clip length."""
-        self.out, self.n, self.seconds = Path(out), n, seconds
+        self.out, self.n, self.seconds, self.n_moves = Path(out), n, seconds, moves
         self.seed_fn = seed_fn or (lambda: time.time_ns() % (2**31))
         self.entries = load_manifest(self.out)
         self.state = self.entries[-1]["state"] if self.entries else SOLVED
@@ -81,7 +82,7 @@ class Session:
 
     def _new_scramble(self) -> None:
         self.seed = int(self.seed_fn())
-        self.moves, self.expected = make_scramble(self.state, self.seed)
+        self.moves, self.expected = make_scramble(self.state, self.seed, self.n_moves)
         self.clip = f"clip{next_clip_number(self.out, self.entries):02d}.mp4"
 
     def on_key(self, key: int, now: float) -> None:
@@ -170,13 +171,40 @@ def _net(img, face: str, x: int, y: int, cell: int = 22) -> None:
         cv2.rectangle(img, p0, (p0[0] + cell - 2, p0[1] + cell - 2), COLORS_BGR[f], -1)
 
 
-def _panel(img, s: Session, y: int, scale: float, cell: int) -> int:
-    """Moves (wrapped) plus the expected U and F nets from y; returns the y below them."""
-    for ln in _lines(s.moves, img.shape[1] - 24, scale):
+CENTRE_WORD = {"U": "white", "R": "red", "F": "green", "D": "yellow", "L": "orange", "B": "blue"}
+# face -> (column, row) of its top-left in the unfolded cross, in faces
+_CROSS = {"U": (1, 0), "L": (0, 1), "F": (1, 1), "R": (2, 1), "B": (3, 1), "D": (1, 2)}
+_FACE_AT = {f: i * 9 for i, f in enumerate("URFDLB")}
+
+
+def _cross_size(cell: int) -> tuple[int, int]:
+    strip = max(10, cell)
+    return 12 * cell + 3 * (cell // 2 + 3), 3 * (3 * cell + strip)
+
+
+def _cross(img, state: str, x: int, y: int, cell: int, words: bool) -> None:
+    """The whole cube unfolded (U above F; L F R B across; D below F), labelled per face."""
+    strip = max(10, cell)
+    for f, (c, r) in _CROSS.items():
+        fx, fy = x + c * (3 * cell + cell // 2 + 3), y + r * (3 * cell + strip) + strip
+        _net(img, state[_FACE_AT[f]:_FACE_AT[f] + 9], fx, fy, cell)
+        label = f"{f} {CENTRE_WORD[f]}" if words else f
+        (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.32, 1)
+        cv2.rectangle(img, (fx, fy - th - 4), (fx + tw + 2, fy - 1), (0, 0, 0), -1)
+        cv2.putText(img, label, (fx + 1, fy - 3), cv2.FONT_HERSHEY_SIMPLEX, 0.32,
+                    (255, 255, 255), 1, cv2.LINE_AA)
+
+
+def _cross_x(w: int, cell: int) -> int:
+    return w - _cross_size(cell)[0] - 8
+
+
+def _panel(img, s: Session, y: int, scale: float, max_w: int) -> int:
+    """The moves, wrapped to max_w pixels, from y; returns the y below them."""
+    for ln in _lines(s.moves, max_w, scale):
         _put(img, ln, (12, y), scale, (255, 255, 255), 2 if scale >= 0.9 else 1)
         y += int(38 * scale)
-    _nets(img, s.expected, y + 8, cell)
-    return y + 8 + 3 * cell + 18
+    return y
 
 
 def _nets(img, state: str, y: int, cell: int) -> None:
@@ -205,7 +233,10 @@ def render(frame: np.ndarray, s: Session, now: float) -> np.ndarray:
     elif s.phase == SCRAMBLE:
         _put(img, f"{_count(s)}   ({s.clip})", (12, 26), 0.6, (200, 200, 200))
         _put(img, HEADER, (12, 54), 0.5, (0, 220, 255))
-        _panel(img, s, 90, 1.0, 22)
+        _panel(img, s, 90, 1.0, _cross_x(w, 14) - 28)
+        _cross(img, s.expected, _cross_x(w, 14), 70, 14, True)
+        _put(img, "Check ALL 6 faces against this picture before SPACE", (12, h - 44), 0.5,
+             (0, 220, 255))
         keys = "SPACE/N: next   X: I made a mistake   Q: quit"
         if s.last_saved_at is not None and now - s.last_saved_at <= REDO_WINDOW_S:
             keys += "   R: re-record last"
@@ -226,7 +257,8 @@ def render(frame: np.ndarray, s: Session, now: float) -> np.ndarray:
             if el < MIN_REC_S:
                 txt += "   (min 3 s)"
             _put(img, txt, (10, 26), 0.8, (255, 255, 255), 2)
-        _panel(img, s, 66, 0.6, 14)
+        _panel(img, s, 66, 0.6, _cross_x(w, 9) - 28)
+        _cross(img, s.expected, _cross_x(w, 9), 42, 9, False)
         _put(img, RECORD_HINT, (12, h - 14), 0.55, (0, 255, 255), 2)
     elif s.phase == DONE:
         _put(img, f"Done - {s.saved} clips saved", (12, h // 2), 1.2, (0, 255, 0), 2)
@@ -240,7 +272,9 @@ def run_collect(a) -> None:
     out.mkdir(parents=True, exist_ok=True)
     if a.n < 0 or (a.seconds is not None and a.seconds <= 0):
         raise SystemExit("--n must be >= 0 and --seconds positive")
-    s = Session(out, a.n, a.seconds)
+    if not 1 <= a.moves <= 25:
+        raise SystemExit("--moves must be between 1 and 25")
+    s = Session(out, a.n, a.seconds, moves=a.moves)
     cap = cli.open_camera(a.camera)
     writer = part = None
     try:

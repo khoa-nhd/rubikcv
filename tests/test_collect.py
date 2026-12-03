@@ -57,7 +57,7 @@ def test_existing_manifest_continues_from_last_state(tmp_path):
 def test_chaining_and_numbering(tmp_path):
     s = _existing(tmp_path)
     prev = s.state
-    assert s.clip == "clip02.mp4" and len(s.moves.split()) == 20
+    assert s.clip == "clip02.mp4" and len(s.moves.split()) == 10
     moves = s.moves
     e, _ = _record(s, 1.0)
     assert e["state"] == apply_moves(prev, moves) and e["moves"] == moves
@@ -227,3 +227,11 @@ def test_collect_loop_records_two_clips(tmp_path, monkeypatch, capsys):
     assert (tmp_path / "clip02.mp4").exists() and not list(tmp_path.glob("*.part.mp4"))
     out = capsys.readouterr().out
     assert "saved clip02.mp4 (1/2)" in out and "saved clip03.mp4 (2/2)" in out
+
+
+def test_moves_option_sets_scramble_length(tmp_path):
+    s = Session(tmp_path, seed_fn=lambda: 5, moves=4)
+    assert len(s.moves.split()) == 4 and s.moves == " ".join(scramble(5)[0].split()[:4])
+    assert s.expected == apply_moves(SOLVED, s.moves)
+    from rubikcv.cli import build_parser
+    assert build_parser().parse_args(["collect"]).moves == 10
