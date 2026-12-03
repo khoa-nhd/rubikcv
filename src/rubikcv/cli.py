@@ -1,4 +1,4 @@
-"""`rubikcv` command line: run | calibrate | replay | record | eval | scramble | label."""
+"""`rubikcv` command line: run | calibrate | replay | record | eval | scramble | label | synth-dataset."""
 from __future__ import annotations
 
 import argparse
@@ -75,6 +75,14 @@ def build_parser() -> argparse.ArgumentParser:
     lb.add_argument("--state", required=True, help="54-char facelet state of the cube in the clip")
     lb.add_argument("--every", type=int, default=15, help="label every Nth frame")
     lb.add_argument("--out", default="labels.json")
+
+    sd = sub.add_parser("synth-dataset", help="render a labelled synthetic training set (needs the render extra)")
+    sd.add_argument("out")
+    sd.add_argument("--n", type=int, default=100000)
+    sd.add_argument("--seed", type=int, default=0)
+    sd.add_argument("--backgrounds", default=None, help="folder of empty-room photos")
+    sd.add_argument("--workers", type=int, default=14)
+    sd.add_argument("--shard", type=int, default=2000)
     return p
 
 
@@ -351,11 +359,17 @@ def cmd_label(a) -> None:
     print(f"accepted {n} frames into {a.out}")
 
 
+def cmd_synth_dataset(a) -> None:
+    from .sim.dataset import write_dataset
+    write_dataset(Path(a.out), a.n, a.seed, Path(a.backgrounds) if a.backgrounds else None,
+                  shard=a.shard, workers=a.workers)
+
+
 def main(argv=None) -> None:
     a = build_parser().parse_args(argv)
     {"run": cmd_run, "calibrate": cmd_calibrate, "replay": cmd_replay,
      "record": cmd_record, "eval": cmd_eval, "scramble": cmd_scramble,
-     "label": cmd_label}[a.command](a)
+     "label": cmd_label, "synth-dataset": cmd_synth_dataset}[a.command](a)
 
 
 if __name__ == "__main__":
