@@ -38,3 +38,9 @@ def test_replay_wait_client_and_loop():
     assert (a.wait_client, a.loop) == (False, False)
     a = build_parser().parse_args(["replay", "--script", "R", "--wait-client", "--loop"])
     assert (a.wait_client, a.loop) == (True, True)
+
+
+def test_eval_args():
+    a = build_parser().parse_args(["eval", "c.mp4", "c.moves.txt", "--state", "U" * 54])
+    assert (a.command, a.video, a.labels, a.state, a.calib) == (
+        "eval", "c.mp4", "c.moves.txt", "U" * 54, "config/camera.json")

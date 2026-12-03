@@ -1,4 +1,4 @@
-"""`rubikcv` command line: run | calibrate | replay | record."""
+"""`rubikcv` command line: run | calibrate | replay | record | eval."""
 from __future__ import annotations
 
 import argparse
@@ -55,6 +55,12 @@ def build_parser() -> argparse.ArgumentParser:
     rec = sub.add_parser("record", help="record the camera to a video file")
     rec.add_argument("--out", required=True)
     rec.add_argument("--camera", type=int, default=0)
+
+    ev = sub.add_parser("eval", help="score recognised moves on a recorded clip against hand labels")
+    ev.add_argument("video")
+    ev.add_argument("labels", help="one move per line; blank lines and # comments ignored")
+    ev.add_argument("--state", required=True, help="54-char facelet state at the start of the clip")
+    ev.add_argument("--calib", default=CAMERA_JSON)
     return p
 
 
@@ -269,10 +275,31 @@ def cmd_record(a) -> None:
         cv2.destroyAllWindows()
 
 
+def cmd_eval(a) -> None:
+    import json
+
+    from .eval.evaluate import run_eval
+    cap = cv2.VideoCapture(a.video)
+    size = (int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)))
+    cap.release()
+    intr = load_intrinsics(a.calib)
+    if intr is not None and tuple(intr.size) != size:
+        intr = None
+    try:
+        r = run_eval(a.video, a.labels, a.state, intr)
+    except ValueError as e:
+        raise SystemExit(str(e))
+    print(f"accuracy {r['accuracy']:.1%}  edit distance {r['edit_distance']} "
+          f"(ins {r['insertions']}, del {r['deletions']}, sub {r['substitutions']})")
+    print(f"{len(r['pred'])} predicted / {len(r['truth'])} labelled moves, {r['frames']} frames, "
+          f"{r['fps']:.1f} fps, mean move latency {r['mean_latency_ms']:.1f} ms")
+    print(json.dumps(r))
+
+
 def main(argv=None) -> None:
     a = build_parser().parse_args(argv)
     {"run": cmd_run, "calibrate": cmd_calibrate, "replay": cmd_replay,
-     "record": cmd_record}[a.command](a)
+     "record": cmd_record, "eval": cmd_eval}[a.command](a)
 
 
 if __name__ == "__main__":
