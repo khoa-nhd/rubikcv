@@ -179,9 +179,9 @@ def _render_one(renderer, rng: np.random.Generator, backgrounds):
     state, pose, K, turn, scene = sample_scene(rng, backgrounds)
     fr = renderer.render(state, pose, K, turn, scene)
     M, _ = crop_around(fr.corners2d, rng)
-    img = cv2.warpAffine(fr.image, M, (CROP, CROP), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    frame = degrade(fr.image, rng)      # camera artefacts act on the full frame, then the crop resamples them
+    img = cv2.warpAffine(frame, M, (CROP, CROP), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
     seg = cv2.warpAffine(fr.seg, M, (CROP, CROP), flags=cv2.INTER_NEAREST, borderValue=0)
-    img = degrade(img, rng)
     if turn is None:
         block, angle = NO_TURN, 0.0
     else:

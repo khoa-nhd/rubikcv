@@ -1,4 +1,4 @@
-"""Camera degradations applied to rendered crops: white balance, exposure, defocus, 4:2:0 chroma,
+"""Camera degradations applied to the full rendered frame: white balance, exposure, defocus, 4:2:0 chroma,
 sensor noise and JPEG."""
 from __future__ import annotations
 
