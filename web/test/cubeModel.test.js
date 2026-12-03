@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { SOLVED, FACES, faceletsToStickers, stickerFaceletIndex, FACE_COLORS } from '../src/cubeModel.js';
+import { SOLVED, FACES, faceletsToStickers, stickerFaceletIndex, FACE_COLORS, STICKER_COLORS } from '../src/cubeModel.js';
 
 describe('faceletsToStickers', () => {
   const st = faceletsToStickers(SOLVED);
@@ -69,6 +69,14 @@ describe('FACE_COLORS', () => {
   it('uses the spec palette', () => {
     expect(FACE_COLORS).toEqual({
       U: '#F5F5F5', D: '#FFD500', F: '#009B48', B: '#0046AD', R: '#B71234', L: '#FF5800',
+    });
+  });
+});
+
+describe('STICKER_COLORS', () => {
+  it('holds the 6 spec hexes', () => {
+    expect(STICKER_COLORS).toEqual({
+      W: '#F5F5F5', Y: '#FFD500', G: '#009B48', B: '#0046AD', R: '#B71234', O: '#FF5800',
     });
   });
 });

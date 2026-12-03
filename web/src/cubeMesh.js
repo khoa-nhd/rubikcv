@@ -53,7 +53,10 @@ function createAssets() {
   const stickers = {};
   for (const f of FACES) {
     stickers[f] = new MeshPhysicalMaterial({
+      // Color(hex) is parsed as sRGB and converted to linear (ColorManagement on by default).
+      // Low envMapIntensity keeps the base colour saturated; the clearcoat still catches highlights.
       color: new Color(FACE_COLORS[f]), roughness: 0.25, clearcoat: 0.6, clearcoatRoughness: 0.1,
+      envMapIntensity: 0.35,
     });
   }
   return {

@@ -5,8 +5,15 @@
 export const FACES = 'URFDLB';
 export const SOLVED = 'UUUUUUUUURRRRRRRRRFFFFFFFFFDDDDDDDDDLLLLLLLLLBBBBBBBBB';
 
+// Spec "Hiển thị 3D" sticker palette (sRGB hex).
+export const STICKER_COLORS = {
+  W: '#F5F5F5', Y: '#FFD500', G: '#009B48', B: '#0046AD', R: '#B71234', O: '#FF5800',
+};
+
+// Face letter -> sticker colour (U white, D yellow, F green, B blue, R red, L orange).
 export const FACE_COLORS = {
-  U: '#F5F5F5', D: '#FFD500', F: '#009B48', B: '#0046AD', R: '#B71234', L: '#FF5800',
+  U: STICKER_COLORS.W, D: STICKER_COLORS.Y, F: STICKER_COLORS.G,
+  B: STICKER_COLORS.B, R: STICKER_COLORS.R, L: STICKER_COLORS.O,
 };
 
 export const NORMALS = {
