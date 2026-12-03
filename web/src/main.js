@@ -127,6 +127,7 @@ client = new EventClient(`ws://${location.hostname}:8765`, {
   onConnection: (on) => {
     demo.clear();
     overlay.setConnected(on);
+    if (!on) pose.setTarget(DEFAULT_TILT); // demo mode: back to the three-quarter view
   },
 });
 client.connect();
@@ -141,8 +142,10 @@ window.addEventListener('keydown', (e) => {
 
 let last = performance.now();
 renderer.setAnimationLoop((now) => {
-  const dt = Math.min(Math.max(now - last, 0), 100); // a backgrounded tab must not jump
+  const raw = Math.max(now - last, 0);
   last = now;
+  if (raw > 100) animator.flush(); // after a backgrounded tab, catch up instead of replaying
+  const dt = Math.min(raw, 100);
   demo.tick(dt);
   animator.tick(dt);
   pose.tick(dt);

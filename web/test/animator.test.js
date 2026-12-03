@@ -157,6 +157,69 @@ describe('LayerAnimator', () => {
     expect(b.view.cubies.map((c) => c.userData.pos)).toEqual(anim.view.cubies.map((c) => c.userData.pos));
   });
 
+  // The recognizer tracks unwrapped angles and commits k mod 4: 270 cw -> R', -270 -> R, ±360 -> cancel.
+  function commitTrace(anim) {
+    const trace = [];
+    while (anim.busy) {
+      anim.tick(10);
+      if (anim.busy) trace.push(anim.displayedAngle);
+    }
+    return trace;
+  }
+  const monotonic = (xs) => xs.every((v, i) => i === 0 || (v - xs[i - 1]) * (xs[xs.length - 1] - xs[0]) >= -1e-9);
+
+  it("an unwrapped 270 deg turn commits as R' without a reverse spin", () => {
+    const { view, anim } = setup();
+    anim.setTarget('R', 255);
+    anim.tick(1000);
+    anim.commit("R'");
+    const trace = commitTrace(anim);
+    expect(Math.min(...trace)).toBeGreaterThan(250);
+    expect(monotonic(trace)).toBe(true);
+    expect(trace.at(-1)).toBeCloseTo(270, 0);
+    expect(view.facelets).toBe(applyMove(SOLVED, "R'"));
+  });
+
+  it('an unwrapped -270 deg turn commits as R without a reverse spin', () => {
+    const { view, anim } = setup();
+    anim.setTarget('R', -262);
+    anim.tick(1000);
+    anim.commit('R');
+    const trace = commitTrace(anim);
+    expect(Math.max(...trace)).toBeLessThan(-260);
+    expect(monotonic(trace)).toBe(true);
+    expect(view.facelets).toBe(applyMove(SOLVED, 'R'));
+  });
+
+  it('a turn cancelled at 360 deg settles at 360 instead of unwinding', () => {
+    const { view, anim } = setup();
+    anim.setTarget('U', 352);
+    anim.tick(1000);
+    anim.setTarget(null, 0);
+    const seen = [];
+    for (let i = 0; i < 100; i++) {
+      anim.tick(10);
+      if (anim.face) seen.push(anim.displayedAngle);
+    }
+    expect(Math.min(...seen)).toBeGreaterThan(350);
+    expect(anim.face).toBe(null);
+    expect(view.facelets).toBe(SOLVED);
+    for (const c of view.cubies) {
+      expect(c.position.toArray()).toEqual(c.userData.pos);
+      expect(angleDeg(c.quaternion)).toBeCloseTo(0, 6);
+    }
+  });
+
+  it('bakes all but the last two queued commits at once so the cube catches up', () => {
+    const { view, anim } = setup();
+    for (const m of ['R', 'U', 'F', 'D']) anim.commit(m);
+    anim.tick(1);
+    expect(view.facelets).toBe(applyAll(SOLVED, 'R U'));
+    anim.flush();
+    expect(anim.busy).toBe(false);
+    expect(view.facelets).toBe(applyAll(SOLVED, 'R U F D'));
+  });
+
   it('switching face while turned first returns the old layer to 0', () => {
     const { view, anim } = setup();
     anim.setTarget('R', 40);

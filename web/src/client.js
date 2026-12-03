@@ -93,7 +93,8 @@ export class Overlay {
     this.el.conn.textContent = on ? 'connected' : 'offline · demo (U R F D L B, Shift = prime)';
     this.el.conn.dataset.state = on ? 'on' : 'off';
     this.el.scan.disabled = !on;
-    if (!on) this.setStatus('demo', '', []);
+    // online: unknown until the server's status (it re-sends the last one on connect)
+    this.setStatus(on ? '—' : 'demo', '', []);
   }
 
   setStatus(mode, message, facesDone) {

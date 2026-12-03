@@ -4,12 +4,17 @@
 // - setTarget(face|null, angleDeg): the displayed angle follows the latest `turn` event with
 //   exponential smoothing (τ = 40 ms). Angles use the event convention: positive = clockwise
 //   seen from the face = rotation of −angle about the face's outward normal.
-//   Switching to another face while the current layer is off zero first brings the old layer
-//   back to 0 quickly (τ = 15 ms, snapped once within 0.5°), then grabs the new layer.
-// - commit(move): animates from the displayed angle to the exact move angle in 90 ms (ease-out),
-//   then bakes it into the cubies (integer positions, exact quarter-turn orientations). Commits
-//   are queued; one tick may finish several. Starting a commit drops a pending target of the
-//   same face so a late `turn` value cannot re-turn the baked layer.
+//   Angles are unwrapped (the recognizer may report 270 or 360), so "rest" means the multiple
+//   of 360° nearest the displayed angle: a null target settles there (τ = 40 ms), and switching
+//   to another face first brings the old layer there quickly (τ = 15 ms, snapped within 0.5°)
+//   before grabbing the new layer. Either way the layer never unwinds a full turn.
+// - commit(move): animates from the displayed angle to the move angle plus the multiple of 360°
+//   nearest the displayed angle (so 270 -> R' ends at 270, F2 from -60 ends at -180) in 90 ms
+//   (ease-out), then bakes it into the cubies (integer positions, exact quarter-turn
+//   orientations). Commits are queued; one tick may finish several, and when more than two are
+//   waiting the older ones are baked at once so the cube catches up. flush() bakes them all.
+//   Starting a commit drops a pending target of the same face so a late `turn` value cannot
+//   re-turn the baked layer.
 // - setState(facelets, reason): finishes pending commits, recolours from the un-turned layout
 //   (the partial angle is kept). reason "reset"/"scan" also returns every cubie to its home
 //   transform (colours alone would look the same; this just clears accumulated transforms).
@@ -27,6 +32,8 @@ const REST_DEG = 0.01; // layer released below this once the target is null
 const alpha = (dt, tau) => 1 - Math.exp(-dt / tau);
 const easeOut = (u) => 1 - (1 - u) ** 3;
 const axisIndex = (face) => NORMALS[face].findIndex((v) => v !== 0);
+const nearestTurn = (deg) => 360 * Math.round(deg / 360) + 0; // rest angle nearest `deg`
+export const MAX_QUEUED = 2;
 
 /** Rotation of a layer of `face` displayed at `angleDeg` (event convention). */
 export function layerRotation(face, angleDeg) {
@@ -66,8 +73,14 @@ export class LayerAnimator {
     this.queue.push(move);
   }
 
+  /** Bake every pending commit immediately (e.g. after a long pause). */
+  flush() {
+    while (this.busy) this._bakeNext();
+  }
+
   tick(dtMs) {
     let dt = Math.max(0, dtMs);
+    while (this.queue.length > MAX_QUEUED) this._bakeNext();
     for (;;) {
       if (!this.anim && this.queue.length) this._startCommit(this.queue.shift());
       if (!this.anim) break;
@@ -85,10 +98,7 @@ export class LayerAnimator {
   }
 
   setState(facelets, reason) {
-    while (this.busy) {
-      if (!this.anim) this._startCommit(this.queue.shift());
-      this._bake();
-    }
+    this.flush();
     if (reason === 'reset' || reason === 'scan') {
       this._release();
       this.target = { face: null, angle: 0 };
@@ -113,9 +123,14 @@ export class LayerAnimator {
       this._grab(face);
     }
     const from = this.displayedAngle;
-    const to = angle === 180 && from < 0 ? -180 : angle;
+    const to = angle + nearestTurn(from - angle);
     this.anim = { move, from, to, t: 0 };
     if (this.target.face === face) this.target = { face: null, angle: 0 };
+  }
+
+  _bakeNext() {
+    if (!this.anim) this._startCommit(this.queue.shift());
+    this._bake();
   }
 
   _bake() {
@@ -140,12 +155,13 @@ export class LayerAnimator {
       this._grab(face);
     }
     const switching = face !== null && face !== this.face;
-    const goal = face === this.face ? angle : 0;
+    const goal = face === this.face ? angle : nearestTurn(this.displayedAngle);
     const a = this.displayedAngle + (goal - this.displayedAngle) * alpha(dt, switching ? RETURN_TAU_MS : TURN_TAU_MS);
-    if (face !== this.face && Math.abs(a) < (switching ? SETTLE_DEG : REST_DEG)) {
+    if (face !== this.face && Math.abs(a - goal) < (switching ? SETTLE_DEG : REST_DEG)) {
       // time the decay took to reach the threshold; the rest of dt turns the new layer
-      const spent = switching ? RETURN_TAU_MS * Math.log(Math.max(1, Math.abs(this.displayedAngle) / SETTLE_DEG)) : dt;
-      this._release();
+      const gap = Math.abs(this.displayedAngle - goal);
+      const spent = switching ? RETURN_TAU_MS * Math.log(Math.max(1, gap / SETTLE_DEG)) : dt;
+      this._release(); // a whole number of turns looks the same as 0
       if (switching && dt > spent) this._smooth(dt - spent);
       return;
     }

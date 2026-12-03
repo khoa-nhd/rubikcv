@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { routeEvent } from '../src/client.js';
+import { Overlay, routeEvent } from '../src/client.js';
 
 function fakes() {
   const calls = [];
@@ -40,5 +40,24 @@ describe('routeEvent', () => {
       ['addMove', "R'"],
       ['setStatus', 'scan', 'm', ['U']],
     ]);
+  });
+});
+
+function fakeRoot() {
+  const els = {};
+  const el = () => ({ textContent: '', dataset: {}, disabled: false, addEventListener() {} });
+  return { els, querySelector: (sel) => (els[sel] ??= el()) };
+}
+
+describe('Overlay', () => {
+  it('shows demo while offline and an unknown mode once connected until a status arrives', () => {
+    const root = fakeRoot();
+    const ov = new Overlay(root, { onScan() {}, onReset() {}, onResetView() {} });
+    expect(root.els['[data-mode]'].textContent).toBe('demo');
+    ov.setConnected(true);
+    expect(root.els['[data-mode]'].textContent).toBe('—');
+    expect(root.els['[data-scan]'].disabled).toBe(false);
+    ov.setStatus('track', 'cube found', []);
+    expect(root.els['[data-mode]'].textContent).toBe('track');
   });
 });

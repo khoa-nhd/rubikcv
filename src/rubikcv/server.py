@@ -1,6 +1,6 @@
 """WebSocket event server (spec "Giao thức sự kiện", ws://localhost:8765).
 
-New clients get `hello` and then the current state. The state is the last broadcast `state`
+New clients get `hello`, the current state and then the last `status` (if any). The state is the last broadcast `state`
 event with every broadcast `move` applied since (initially SOLVED, reason "reset").
 Client messages {"cmd": "start_scan" | "reset"} are passed to the on_command callback (sync or
 async); anything else is ignored.
@@ -25,6 +25,7 @@ class EventServer:
         self.port = port        # the bound port once started (port=0 picks a free one)
         self.facelets = SOLVED
         self._reason = "reset"
+        self._status: dict | None = None   # last broadcast status event
         self._clients: set = set()
         self._callback = None
         self._server = None
@@ -57,6 +58,8 @@ class EventServer:
     async def broadcast(self, ev: dict) -> None:
         if ev["type"] == "state":
             self.facelets, self._reason = ev["facelets"], ev["reason"]
+        elif ev["type"] == "status":
+            self._status = ev
         elif ev["type"] == "move":
             self.facelets = apply_moves(self.facelets, [ev["move"]])
         broadcast(self._clients, json.dumps(ev))
@@ -65,6 +68,8 @@ class EventServer:
         # synchronous sends + registration: no broadcast can slip in between
         broadcast([ws], json.dumps(events.hello()))
         broadcast([ws], json.dumps(events.state(self.facelets, self._reason)))
+        if self._status is not None:
+            broadcast([ws], json.dumps(self._status))
         self._clients.add(ws)
         self._connected.set()
         try:

@@ -76,3 +76,21 @@ def test_wait_for_client_returns_once_a_client_connects():
             await asyncio.wait_for(srv.wait_for_client(), 2)  # already connected once: immediate
 
     asyncio.run(main())
+
+
+def test_late_client_gets_the_last_status_after_state():
+    async def main():
+        async with EventServer(port=0) as srv:
+            url = f"ws://localhost:{srv.port}"
+            async with connect(url) as ws:  # no status broadcast yet: hello + state only
+                await _recv(ws)
+                await _recv(ws)
+                await srv.broadcast(events.status("scan", "show U", ["F"]))
+                await srv.broadcast(events.status("track", "scan complete"))
+                assert (await _recv(ws))["mode"] == "scan"
+            async with connect(url) as ws2:
+                assert await _recv(ws2) == events.hello()
+                assert (await _recv(ws2))["type"] == "state"
+                assert await _recv(ws2) == events.status("track", "scan complete")
+
+    asyncio.run(main())
