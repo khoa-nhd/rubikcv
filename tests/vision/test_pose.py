@@ -37,9 +37,9 @@ def _offset(pose: Pose, deg: float, axis) -> Pose:
     return Pose(R=dR @ pose.R, t=pose.t.copy())  # rotate the cube about its own centre
 
 
-def _frame(seed=2, turn=None, occluders=0, render_seed=0):
+def _frame(seed=2, turn=None, occluders=0, render_seed=0, cam=CAM):
     fl = scramble(seed)
-    true = look_at_pose(CAM)
+    true = look_at_pose(cam)
     fr = render_cube(fl, true, K, SIZE, turn=turn, occluders=occluders, seed=render_seed)
     return fl, true, fr
 
@@ -91,16 +91,30 @@ def test_track_pose_converges_from_8_degrees():
 
 # (face, angle, min body inliers): from look_at_pose((5,4,8)) a turning R or F layer often shows
 # more stickers than the body (a turning F at -30 deg leaves only 3 body stickers detectable)
-TURNS = ([("R", a, 5) for a in (-30, -25, -20, -15, -10, 10, 15, 20, 25, 30)]
-         + [("F", a, 3) for a in (-30, -25, -20, -15, -10, 10, 15, 20, 25, 30)]
-         + [("U", a, 5) for a in (-30, -20, -10, 10, 20, 30)])
+ANGLES = (-30, -25, -20, -15, -10, 10, 15, 20, 25, 30)
+LEFT, BELOW = (-5, 4, 8), (4, -5, 7)
+# (camera, face, angle, min body inliers): a turning layer often shows more stickers than the
+# body (a turning F at -30 deg from CAM leaves only 3 body stickers detectable)
+TURNS = ([(CAM, "R", a, 5) for a in ANGLES]
+         + [(CAM, "F", a, 3) for a in ANGLES]
+         + [(CAM, "U", a, 5) for a in (-30, -20, -10, 10, 20, 30)]
+         + [(LEFT, "L", a, 5) for a in ANGLES]
+         + [(LEFT, "F", a, 3) for a in ANGLES]
+         + [(BELOW, "D", a, 5) for a in ANGLES])
+# F+30 from LEFT: the layer hides the body down to 2 accurately detected stickers (a third is
+# half covered and 9 px off), so no body pose exists and a lone layer fit must not be returned
+NO_BODY = {(LEFT, "F", 30)}
 
 
 @pytest.mark.parametrize("prev_off", [0.0, 3.0])
-@pytest.mark.parametrize("face,angle,min_body", TURNS)
-def test_track_pose_with_turned_layer_keeps_body_and_rejects_layer(face, angle, min_body, prev_off):
-    fl, true, fr = _frame(turn=(face, angle))
+@pytest.mark.parametrize("cam,face,angle,min_body", TURNS)
+def test_track_pose_with_turned_layer_keeps_body_and_rejects_layer(cam, face, angle, min_body,
+                                                                   prev_off):
+    fl, true, fr = _frame(turn=(face, angle), cam=cam)
     st, res = _track(fr, fl, _offset(true, prev_off, (0, 1, 0)))
+    if (cam, face, angle) in NO_BODY:
+        assert res is None
+        return
     assert res is not None
     assert _rot_err(res.pose, true) < 2.0
     assert _trans_err(res.pose, true) < 0.03
@@ -111,7 +125,16 @@ def test_track_pose_with_turned_layer_keeps_body_and_rejects_layer(face, angle, 
     assert all(k in res.outliers for k in layer_dets)
     assert all(truth[k] == i and not in_layer[i] for k, i in res.inliers.items())
     assert len(res.inliers) >= min_body
-    assert res.excluded_layer == face
+    # never a wrong face; None only when no fit following the layer formed
+    assert res.excluded_layer == face if cam == CAM else res.excluded_layer in (face, None)
+
+
+def test_small_turn_does_not_name_a_wrong_layer():
+    for cam in (CAM, LEFT):
+        for angle in (-5, 5):
+            fl, true, fr = _frame(turn=("F", angle), cam=cam)
+            _, res = _track(fr, fl, true)
+            assert res is not None and res.excluded_layer in ("F", None)
 
 
 def test_track_pose_none_without_stickers():

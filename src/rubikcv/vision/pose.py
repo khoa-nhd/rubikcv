@@ -24,6 +24,8 @@ LABEL_PENALTY = 1e3         # added to the matching cost when colours disagree
 TRACK_ITERS = 2             # match -> PnP rounds
 MIN_INLIERS = 3             # stickers (12 corners); a turning F or R layer can hide all but 3
 MIN_TURN_DEG = 3.0          # relative rotation below which two fits are the same body
+LONE_TURN_DEG = 12.0        # same test against prev (no body fit to compare): above the
+                            # error prev may carry (8 deg tested), below Task 7's 15 deg turn
 AXIS_TOL_DEG = 30.0         # how close that rotation's axis must be to a face normal
 LAYER_SHARE = 0.75          # share of a fit's inliers in one layer for it to be that layer
 CLEAN_PX = 1.2              # mean corner error under which an all-inlier no-turn fit is final
@@ -42,7 +44,9 @@ class PoseResult:
     inliers: dict[int, int]   # index into the stickers passed in -> facelet index
     outliers: list[int]       # every other sticker index (matched but rejected, or unmatched)
     reproj_err: float         # mean corner reprojection error of the inliers, px
-    excluded_layer: str | None = None   # outer layer left out of the body fit (likely turning)
+    # outer layer seen turning (a fit following it was found at least MIN_TURN_DEG from the
+    # body, or only leaving it out gave a fit), else None; unreliable under ~10 deg turns
+    excluded_layer: str | None = None
 
 
 def _to_cv(pose: Pose) -> tuple[np.ndarray, np.ndarray]:
@@ -213,21 +217,25 @@ def _layer_share(fit: _Fit, face: str) -> float:
     return float(_LAYERS[face][list(fit.inliers.values())].mean())
 
 
-def _turned_layer(body: _Fit, other: _Fit) -> str | None:
-    """Outer layer that `other` follows if it is `body` with one layer turned, else None.
-
-    `other` is a turned layer of `body` when their relative rotation (cube frame) is about a
-    face axis and most inliers of `other`, but not of `body`, lie in that layer. "Most" rather
-    than "all": at small turns a few body stickers still fit the layer pose within REPROJ_PX.
-    """
-    rel = cv2.Rodrigues(cv2.Rodrigues(body.rvec)[0].T @ cv2.Rodrigues(other.rvec)[0])[0].ravel()
+def _turn_faces(R_body: np.ndarray, other: _Fit, min_deg: float = MIN_TURN_DEG) -> list[str]:
+    """Faces whose outer layer `other` may follow relative to body orientation R_body: their
+    relative rotation (cube frame) is at least min_deg about an axis near that face's
+    normal, and most of other's inliers lie in that layer ("most", not "all": at small turns a
+    few body stickers still fit the layer pose within REPROJ_PX)."""
+    rel = cv2.Rodrigues(R_body.T @ cv2.Rodrigues(other.rvec)[0])[0].ravel()
     ang = float(np.linalg.norm(rel))
-    if np.degrees(ang) < MIN_TURN_DEG:
-        return None
+    if np.degrees(ang) < min_deg:
+        return []
     axis = rel / ang
-    for f in FACES:
-        if abs(NORMALS[f] @ axis) >= np.cos(np.radians(AXIS_TOL_DEG)) \
-                and _layer_share(other, f) >= LAYER_SHARE and _layer_share(body, f) < 0.5:
+    return [f for f in FACES if abs(NORMALS[f] @ axis) >= np.cos(np.radians(AXIS_TOL_DEG))
+            and _layer_share(other, f) >= LAYER_SHARE]
+
+
+def _turned_layer(body: _Fit, other: _Fit) -> str | None:
+    """Outer layer that `other` follows if it is `body` with one layer turned, else None
+    (body's own inliers must mostly lie outside that layer)."""
+    for f in _turn_faces(cv2.Rodrigues(body.rvec)[0], other):
+        if _layer_share(body, f) < 0.5:
             return f
     return None
 
@@ -250,21 +258,22 @@ def track_pose(stickers: list[Sticker], labels, prev: Pose, facelets: str,
         return None
     centers = np.array([s.center for s in stickers], np.float64)
     prev_r, prev_t = _to_cv(prev)
+    prev_R = np.asarray(prev.R, np.float64)
     fits: list[tuple[str | None, _Fit]] = []
     for layer in (None, *FACES):
         allowed = np.ones(54, bool) if layer is None else ~_LAYERS[layer]
         fit = _fit_hypothesis(stickers, centers, labels, facelets, prev_r, prev_t, intr, allowed)
         if fit is None:
             continue
-        if layer is None and len(fit.inliers) == fit.n_matched and fit.mean_err < CLEAN_PX:
-            # every match fits precisely: nothing is turning, skip the layer hypotheses
+        if layer is None and len(fit.inliers) == fit.n_matched and fit.mean_err < CLEAN_PX                 and not _turn_faces(prev_R, fit, LONE_TURN_DEG):
+            # every match fits precisely and it is not one layer swung away from prev:
+            # nothing is turning, skip the layer hypotheses
             outliers = [k for k in range(len(stickers)) if k not in fit.inliers]
             return PoseResult(_from_cv(fit.rvec, fit.tvec), fit.inliers, outliers, fit.mean_err)
         fits.append((layer, fit))
     if not fits:
         return None
     fits.sort(key=lambda lf: (-round(_score(lf[1]), 6), lf[0] is not None))
-    prev_R = np.asarray(prev.R, np.float64)
 
     def from_prev(f: _Fit) -> float:
         return _angle(cv2.Rodrigues(f.rvec)[0] @ prev_R.T)
@@ -276,15 +285,20 @@ def track_pose(stickers: list[Sticker], labels, prev: Pose, facelets: str,
             return False
         return _turned_layer(a, b) is None or from_prev(a) > from_prev(b)
 
-    for layer, fit in fits:  # best-scoring fit that is not a turned layer of another fit
-        if not any(is_layer_of(fit, other) for _, other in fits):
-            break
-    else:
-        layer, fit = fits[0]
-    # report the layer seen turning against this fit, else the one its hypothesis left out
-    # (the sort above lets the no-turn hypothesis win ties, so that is only set when needed)
-    seen = [t for _, other in fits if is_layer_of(other, fit) and (t := _turned_layer(fit, other))]
-    if seen:
-        layer = seen[0]
+    def is_body(a: _Fit) -> bool:
+        # a fit that follows one layer away from prev is a turning layer even when no
+        # body fit survived to compare it with (too few body stickers detected)
+        return not _turn_faces(prev_R, a, LONE_TURN_DEG) and not any(is_layer_of(a, other) for _, other in fits)
+
+    chosen = next(((l, f) for l, f in fits if is_body(f)), None)
+    if chosen is None:
+        return None
+    hyp, fit = chosen
+    # the layer seen turning against the chosen fit; failing that, the layer the chosen
+    # hypothesis left out if leaving out nothing gave no fit at all
+    layer = next((t for _, other in fits
+                  if is_layer_of(other, fit) and (t := _turned_layer(fit, other))), None)
+    if layer is None and all(l is not None for l, _ in fits):
+        layer = hyp
     outliers = [k for k in range(len(stickers)) if k not in fit.inliers]
     return PoseResult(_from_cv(fit.rvec, fit.tvec), fit.inliers, outliers, fit.mean_err, layer)
