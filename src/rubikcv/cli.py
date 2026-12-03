@@ -60,6 +60,12 @@ def build_parser() -> argparse.ArgumentParser:
     rec.add_argument("--out", required=True)
     rec.add_argument("--camera", type=int, default=0)
 
+    col = sub.add_parser("collect", help="guided recording of known-state clips for evaluation")
+    col.add_argument("--n", type=int, default=10, help="number of new clips")
+    col.add_argument("--out", default="data/clips")
+    col.add_argument("--seconds", type=float, default=20.0)
+    col.add_argument("--camera", type=int, default=0)
+
     ev = sub.add_parser("eval", help="score recognised moves on a recorded clip against hand labels")
     ev.add_argument("video")
     ev.add_argument("labels", help="one move per line; blank lines and # comments ignored")
@@ -319,6 +325,18 @@ def _first_frame(cap, camera: int):
     raise SystemExit(1)
 
 
+def _open_writer(path, frame, cap):
+    """mp4 writer sized to `frame`, at the camera's fps (30 when it reports none).
+    Returns (writer, fps); exits 1 with a hint when the file cannot be created."""
+    fps = _sane_fps(cap.get(cv2.CAP_PROP_FPS))
+    writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), fps,
+                             (frame.shape[1], frame.shape[0]))
+    if not writer.isOpened():
+        _log(f"cannot create {path} (check the folder and that the name ends in .mp4)")
+        raise SystemExit(1)
+    return writer, fps
+
+
 def cmd_record(a) -> None:
     Path(a.out).parent.mkdir(parents=True, exist_ok=True)
     cap = open_camera(a.camera)
@@ -327,12 +345,7 @@ def cmd_record(a) -> None:
     fps = 30.0
     try:
         frame = _first_frame(cap, a.camera)
-        fps = _sane_fps(cap.get(cv2.CAP_PROP_FPS))
-        writer = cv2.VideoWriter(a.out, cv2.VideoWriter_fourcc(*"mp4v"), fps,
-                                 (frame.shape[1], frame.shape[0]))
-        if not writer.isOpened():
-            _log(f"cannot create {a.out} (check the folder and that the name ends in .mp4)")
-            raise SystemExit(1)
+        writer, fps = _open_writer(a.out, frame, cap)
         while True:
             writer.write(frame)                 # the file gets the clean frame
             count += 1
@@ -358,6 +371,11 @@ def cmd_record(a) -> None:
         return
     size_mb = Path(a.out).stat().st_size / (1024 * 1024)
     print(f"saved {a.out}: {count} frames, {count / fps:.1f} s, {size_mb:.2f} MB")
+
+
+def cmd_collect(a) -> None:
+    from .collect import run_collect
+    run_collect(a)
 
 
 def cmd_eval(a) -> None:
@@ -428,7 +446,7 @@ def cmd_synth_dataset(a) -> None:
 def main(argv=None) -> None:
     a = build_parser().parse_args(argv)
     {"run": cmd_run, "calibrate": cmd_calibrate, "replay": cmd_replay,
-     "record": cmd_record, "eval": cmd_eval, "scramble": cmd_scramble,
+     "record": cmd_record, "collect": cmd_collect, "eval": cmd_eval, "scramble": cmd_scramble,
      "label": cmd_label, "eval-perception": cmd_eval_perception,
      "synth-dataset": cmd_synth_dataset}[a.command](a)
 
