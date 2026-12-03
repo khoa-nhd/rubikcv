@@ -1,4 +1,9 @@
-"""Sticker detection: bilateral -> Canny on Lab L -> close -> regions -> convex quads."""
+"""Sticker detection: bilateral -> (Canny on Lab L | thin dark seams) -> close -> regions -> convex quads.
+
+Seams: a stickerless cube has no black border, only a thin dark seam between pieces, which
+Canny misses between two pieces of the same colour. A seam pixel is darker than a closing of
+the brightness (max of B,G,R) around it by more than SEAM_RATIO; the ratio keeps the test
+independent of how bright the plastic is."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -17,6 +22,9 @@ APPROX_EPS = (0.02, 0.03, 0.04, 0.06, 0.08)   # fractions of the perimeter
 SIDE_TRIM = 0.15                # ignore this fraction of each side near the corners when fitting
 SAMPLE_SCALE = 0.6              # central part of the quad used for colour
 EDGE_GROW = 1.5                 # px: regions lie inside the closed edge band
+SEAM_KERNEL = 7                 # px: closing size, wider than a seam, narrower than a sticker
+SEAM_RATIO = 0.07               # closing / brightness - 1 above which a pixel is a seam
+SEAM_FLOOR = 8.0                # added to the brightness so dark noise is not a seam
 
 
 @dataclass
@@ -24,6 +32,7 @@ class Sticker:
     quad: np.ndarray    # (4,2) float, clockwise in image (y down), starting nearest the top-left
     center: np.ndarray  # (2,) mean of quad corners
     bgr: np.ndarray     # (3,) float, per-channel median of the central 60% of the quad
+    derived: bool = False  # not a detected region: split from a merged one or filled in by a grid
 
 
 def _order(quad: np.ndarray) -> np.ndarray:
@@ -111,7 +120,7 @@ def _grow(q: np.ndarray, d: float) -> np.ndarray:
     return out
 
 
-def _median_bgr(img: np.ndarray, q: np.ndarray) -> np.ndarray:
+def median_bgr(img: np.ndarray, q: np.ndarray) -> np.ndarray:
     h, w = img.shape[:2]
     c = q.mean(axis=0)
     inner = np.round(c + (q - c) * SAMPLE_SCALE).astype(np.int32)
@@ -126,20 +135,31 @@ def _median_bgr(img: np.ndarray, q: np.ndarray) -> np.ndarray:
     return np.median(px.astype(np.float64), axis=0)
 
 
-def _is_sticker(cnt: np.ndarray, q: np.ndarray, max_area: float) -> bool:
+def _region_ok(cnt: np.ndarray, max_area: float) -> bool:
+    """Checks on the region alone (cheap, run before fitting its quad)."""
     area = cv2.contourArea(cnt)
     if not MIN_AREA <= area <= max_area:
         return False
     hull_area = cv2.contourArea(cv2.convexHull(cnt))
     if hull_area <= 0 or area / hull_area < MIN_SOLIDITY:
         return False
-    qa = cv2.contourArea(q.astype(np.float32))
-    if qa <= 0 or not MIN_FILL <= area / qa <= 1 / MIN_FILL:
-        return False
     (_, _), (w, h), _ = cv2.minAreaRect(cnt)
-    if min(w, h) <= 0 or max(w, h) / min(w, h) > MAX_ASPECT:
+    return min(w, h) > 0 and max(w, h) / min(w, h) <= MAX_ASPECT
+
+
+def _quad_ok(cnt: np.ndarray, q: np.ndarray) -> bool:
+    qa = cv2.contourArea(q.astype(np.float32))
+    if qa <= 0 or not MIN_FILL <= cv2.contourArea(cnt) / qa <= 1 / MIN_FILL:
         return False
     return cv2.isContourConvex(q.astype(np.float32)) and _angles_ok(q)
+
+
+def _seams(img_bgr: np.ndarray) -> np.ndarray:
+    """Thin dark lines (255), e.g. the seams between the pieces of a stickerless cube."""
+    v = cv2.bilateralFilter(img_bgr, 5, 30, 5).max(axis=2).astype(np.float32) + SEAM_FLOOR
+    kern = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (SEAM_KERNEL, SEAM_KERNEL))
+    seam = (cv2.morphologyEx(v, cv2.MORPH_CLOSE, kern) / v > 1 + SEAM_RATIO).astype(np.uint8) * 255
+    return cv2.dilate(seam, np.ones((3, 3), np.uint8))
 
 
 def _region_mask(img_bgr: np.ndarray) -> np.ndarray:
@@ -149,6 +169,7 @@ def _region_mask(img_bgr: np.ndarray) -> np.ndarray:
     edges = cv2.Canny(L, CANNY_LO, CANNY_HI, L2gradient=True)
     k = np.ones((3, 3), np.uint8)
     edges = cv2.dilate(cv2.morphologyEx(edges, cv2.MORPH_CLOSE, k), k)
+    edges = cv2.bitwise_or(edges, _seams(img_bgr))
     # opening cuts thin leaks/tails that would join a sticker to its surroundings
     return cv2.morphologyEx(cv2.bitwise_not(edges), cv2.MORPH_OPEN, k)
 
@@ -158,14 +179,16 @@ def detect_stickers(img_bgr: np.ndarray) -> list[Sticker]:
     max_area = MAX_AREA_FRAC * img_bgr.shape[0] * img_bgr.shape[1]
     found: list[tuple[float, Sticker]] = []
     for cnt in contours:
+        if not _region_ok(cnt, max_area):
+            continue
         q = _approx_quad(cnt)
         if q is None:
             continue
         q = _refine(q, cnt.reshape(-1, 2).astype(np.float64))
-        if not _is_sticker(cnt, q, max_area):
+        if not _quad_ok(cnt, q):
             continue
         q = _order(_grow(q, EDGE_GROW))
-        found.append((cv2.contourArea(cnt), Sticker(q, q.mean(axis=0), _median_bgr(img_bgr, q))))
+        found.append((cv2.contourArea(cnt), Sticker(q, q.mean(axis=0), median_bgr(img_bgr, q))))
     # drop duplicates (same region found twice), keeping the larger one
     found.sort(key=lambda t: -t[0])
     out: list[Sticker] = []

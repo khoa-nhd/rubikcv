@@ -51,9 +51,12 @@ def quat_wxyz(R) -> np.ndarray:
     return np.array([w, x, y, z])
 
 
-def _grid_labels(grids: list[FaceGrid], stickers: list[Sticker], labels: list[str]) -> list[str]:
+def _grid_labels(grids: list[FaceGrid], stickers: list[Sticker], labels: list[str],
+                 classify) -> list[str]:
+    """Labels of each grid's stickers; derived ones (split or filled in) are classified here."""
     index = {id(s): k for k, s in enumerate(stickers)}
-    return ["".join(labels[index[id(s)]] for s in g.stickers) for g in grids]
+    return ["".join(labels[index[id(s)]] if id(s) in index else classify([s])[0]
+                    for s in g.stickers) for g in grids]
 
 
 class Pipeline:
@@ -99,6 +102,7 @@ class Pipeline:
     # --- per frame -----------------------------------------------------------------------
     def process(self, frame_bgr: np.ndarray, ts: float) -> list[dict]:
         stickers = detect_stickers(frame_bgr)
+        self._frame = frame_bgr
         labels = self._classify(stickers)
         self.last_debug = {"stickers": stickers, "labels": labels, "pose": None, "turn": None,
                            "intr": self.intr}
@@ -114,7 +118,7 @@ class Pipeline:
         return [str(c) for c in self.classifier.classify(np.array([s.bgr for s in stickers]))[0]]
 
     def _scan_step(self, stickers) -> list[dict]:
-        prog = self._scan.feed(find_face_grids(stickers))
+        prog = self._scan.feed(find_face_grids(stickers, self._frame))
         out = []
         if prog.errors or prog.message or prog.faces_done != self._faces_done:
             self._faces_done = list(prog.faces_done)
@@ -136,10 +140,10 @@ class Pipeline:
             res = track_pose(stickers, labels, self._pose, self.facelets, self.intr)
         if res is not None:
             return res
-        grids = find_face_grids(stickers)
+        grids = find_face_grids(stickers, self._frame)
         if not grids:
             return None
-        grid_labels = _grid_labels(grids, stickers, labels)
+        grid_labels = _grid_labels(grids, stickers, labels, self._classify)
         acq = acquire_pose(grids, grid_labels, self.facelets, self.intr)
         if acq is None:
             acq = self._acquire_resync(grids, grid_labels)
@@ -152,7 +156,8 @@ class Pipeline:
         if res is not None:
             return res
         index = {id(s): k for k, s in enumerate(stickers)}
-        inliers = {index[id(grids[key // 9].stickers[key % 9])]: fi for key, fi in mapping.items()}
+        inliers = {index[id(s)]: fi for key, fi in mapping.items()
+                   if id(s := grids[key // 9].stickers[key % 9]) in index}
         outliers = [k for k in range(len(stickers)) if k not in inliers]
         return PoseResult(pose, inliers, outliers, float("nan"))
 

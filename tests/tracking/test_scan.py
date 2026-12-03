@@ -162,3 +162,72 @@ def test_session_invalid_scan_reports_errors_and_resets():
             s.feed([])
     assert not p.done and p.facelets is None and p.errors
     assert p.faces_done == []
+
+
+def test_session_tolerates_short_dropouts_of_a_still_grid():
+    # a partial grid (stickerless cube) drops out for a frame or a few while the face is held
+    # still: the frames it was seen in still add up to a capture
+    s = ScanSession()
+    gaps = [1, 0, 2, 3, 0, 1, 2, 0, 1]
+    for g in gaps:
+        assert s.feed([make_grid("UUUUUUUUU")]).faces_done == []
+        for _ in range(g):
+            s.feed([])
+    assert s.feed([make_grid("UUUUUUUUU")]).faces_done == ["U"]
+
+
+def test_session_long_dropout_restarts_and_outlier_frame_does_not():
+    from rubikcv.tracking.scan import MAX_MISS
+    s = ScanSession()
+    for _ in range(5):
+        s.feed([make_grid("UUUUUUUUU")])
+    for _ in range(MAX_MISS + 1):
+        s.feed([])
+    for _ in range(9):                               # counted afresh
+        assert s.feed([make_grid("UUUUUUUUU")]).faces_done == []
+    # one frame with a mis-sampled sticker does not break the track
+    s = ScanSession()
+    for _ in range(5):
+        s.feed([make_grid("UUUUUUUUU")])
+    s.feed([make_grid("UUUURUUUU")])
+    for _ in range(4):
+        assert s.feed([make_grid("UUUUUUUUU")]).faces_done == []
+    assert s.feed([make_grid("UUUUUUUUU")]).faces_done == ["U"]
+
+
+def _glare(palette, k=0.25):
+    """Colours washed toward white as a face tilted toward a ceiling light looks (centre dE 29,
+    mean 21, as the real clip)."""
+    return {f: tuple(c + k * (255 - c) for c in bgr) for f, bgr in palette.items()}
+
+
+def test_session_same_face_under_glare_counts_once():
+    # real clip: the blue face tilted toward the light moved its centre by dE 29, and was
+    # taken for a second face, so six captures held five faces and the scan was invalid
+    labels = "LBURBLFFD"
+    s = ScanSession()
+    feed_face(s, labels)
+    s.feed([])
+    p = feed_face(s, rotated(labels), palette=_glare(PALETTE))
+    assert p.faces_done == ["B"] and p.message is None
+    assert len(s._captures) == 1 and np.allclose(s._captures[0][4], PALETTE["B"])  # kept
+
+
+def test_session_turned_layer_replaces_the_capture_glare_or_not():
+    for pal in (PALETTE, _glare(PALETTE)):
+        s = ScanSession()
+        feed_face(s, "LBURBLFFD")
+        s.feed([])
+        p = feed_face(s, "LBURBLRRD", palette=pal)    # a turn brought red where green was
+        assert p.faces_done == ["B"] and p.message is not None
+        assert np.allclose(s._captures[0][7], pal["R"])
+
+
+def test_session_faces_alike_but_for_the_centre_are_two_faces():
+    # under dim warm light orange looks red, and two faces of a scramble can then agree in
+    # most places: their centres still tell them apart
+    s = ScanSession()
+    feed_face(s, "RRDRRLRRD")
+    s.feed([])
+    p = feed_face(s, "RRDRDLRRD")
+    assert sorted(p.faces_done) == ["D", "R"] and p.message is None
