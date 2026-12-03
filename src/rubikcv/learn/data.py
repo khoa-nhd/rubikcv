@@ -1,4 +1,19 @@
-"""SynthDataset (Task 6 layout) and the training targets / losses."""
+"""SynthDataset (Task 6 layout) and the training targets / losses.
+
+Turn-label ambiguity rule (final review I1). A frame with layer set {1} turned by phi is pixel
+identical to the same cube with {-1,0} turned by -phi (the whole cube differs by a rotation about
+the axis), and likewise {-1}@phi == {0,1}@-phi. So the loader remaps the block target
+{-1,0}@phi -> {1}@-phi and {0,1}@phi -> {-1}@-phi on each axis: wide blocks are always labelled as
+the outer block. Corner labels live in the un-turned frame of the *labelled* pose, which the image
+does not determine for a slice {0} or a wide block (the body then holds at most one pair of centres,
+so corner naming is ambiguous mod 90 deg about the axis). For those samples the heat and vis losses
+are masked out (`corner_mask` = 0). Seg and block losses always stay. The angle loss stays for every
+turning sample: for a slice the middle layer's angle relative to the outer layers is observable mod 90.
+Deciding wide versus outer over time is the M3 tracker's job, not the per-frame net's.
+
+Class numbering is that of `rubikcv.cube.blocks` (axis * 5 + layer-set index, 15 = no turn); it is
+duplicated here as plain integers so that `learn` needs no GL / sim imports.
+"""
 from __future__ import annotations
 
 import json
@@ -15,6 +30,8 @@ OUT = 64
 STRIDE = CROP // OUT
 SIGMA = 1.5
 NO_TURN = 15
+# rubikcv.cube.blocks layer-set order: {1}, {-1}, {0}, {0,1}, {-1,0}
+_SET_OUTER_POS, _SET_OUTER_NEG, _SET_SLICE, _SET_WIDE_POS, _SET_WIDE_NEG = range(5)
 LOSS_WEIGHTS = {"heat": 1.0, "vis": 0.5, "seg": 1.0, "block": 0.5, "angle": 0.5}
 
 
@@ -41,6 +58,20 @@ def heat_targets(corners: np.ndarray, visible: np.ndarray) -> np.ndarray:
 def angle_target(angle_deg: float) -> np.ndarray:
     a = np.radians(angle_deg) * 4.0
     return np.array([np.sin(a), np.cos(a)], np.float32)
+
+
+def canonical_turn(block: int, angle_deg: float) -> tuple[int, float, bool]:
+    """Remap wide blocks to the equivalent outer block (angle sign flips) -> (block, angle, corners_ok).
+
+    `corners_ok` is False when the heat/vis targets are not a function of the image (slice or wide)."""
+    if block == NO_TURN:
+        return NO_TURN, angle_deg, True
+    axis, k = divmod(block, 5)
+    if k == _SET_WIDE_NEG:        # {-1,0}@phi == {1}@-phi
+        return axis * 5 + _SET_OUTER_POS, -angle_deg, False
+    if k == _SET_WIDE_POS:        # {0,1}@phi == {-1}@-phi
+        return axis * 5 + _SET_OUTER_NEG, -angle_deg, False
+    return block, angle_deg, k != _SET_SLICE
 
 
 def corner_visibility(corners: np.ndarray, flags: np.ndarray) -> np.ndarray:
@@ -76,14 +107,15 @@ class SynthDataset(Dataset):
         seg = cv2.imread(str(shard / "seg" / f"{name}.png"), cv2.IMREAD_UNCHANGED)
         corners = np.asarray(r["corners"], np.float32)
         vis = corner_visibility(corners, np.asarray(r["corner_visible"]))
-        block = int(r["block"])
-        ang = angle_target(float(r["angle"])) if block != NO_TURN else np.zeros(2, np.float32)
+        block, angle, corners_ok = canonical_turn(int(r["block"]), float(r["angle"]))
+        ang = angle_target(angle) if block != NO_TURN else np.zeros(2, np.float32)
         x = torch.from_numpy(np.ascontiguousarray(img[..., ::-1].transpose(2, 0, 1))).float() / 255.0
         return {
             "image": x,
             "heat": torch.from_numpy(heat_targets(corners, vis)),
             "vis": torch.from_numpy(vis.astype(np.float32)),
             "seg": torch.from_numpy(seg_majority(seg)),
+            "corner_mask": torch.tensor(float(corners_ok)),
             "block": torch.tensor(block, dtype=torch.long),
             "angle": torch.from_numpy(ang),
         }
@@ -104,9 +136,12 @@ def focal_heat_loss(logits: torch.Tensor, target: torch.Tensor, vis: torch.Tenso
 
 def compute_loss(out: dict[str, torch.Tensor], batch: dict[str, torch.Tensor]):
     vis = batch["vis"]
+    cm = batch.get("corner_mask")
+    cm = torch.ones(vis.shape[0], device=vis.device) if cm is None else cm.float()
+    vis_bce = F.binary_cross_entropy_with_logits(out["vis"].float(), vis, reduction="none").mean(-1)
     parts = {
-        "heat": focal_heat_loss(out["heat"], batch["heat"], vis),
-        "vis": F.binary_cross_entropy_with_logits(out["vis"].float(), vis),
+        "heat": focal_heat_loss(out["heat"], batch["heat"], vis * cm[:, None]),
+        "vis": (vis_bce * cm).sum() / cm.sum().clamp(min=1.0),
         "seg": F.cross_entropy(out["seg"].float(), batch["seg"]),
         "block": F.cross_entropy(out["block"].float(), batch["block"]),
     }
