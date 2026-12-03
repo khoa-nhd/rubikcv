@@ -103,72 +103,106 @@ def predicted_colours(stickers: np.ndarray) -> np.ndarray:
     return stickers[..., :6].argmax(-1).reshape(54)
 
 
+MIN_FACE_FACELETS = 3      # a face counts as "visible" with at least this many scored facelets
+
+
+def best_rotation_hits(pred: np.ndarray, truth: np.ndarray, mask: np.ndarray) -> int:
+    """Upper bound: per face, the best of the 4 in-face rotations of the reader's 3x3 cells."""
+    total = 0
+    for f in range(6):
+        sl = slice(9 * f, 9 * f + 9)
+        if not mask[sl].any():
+            continue
+        grid = pred[sl].reshape(3, 3)
+        total += max(int(((np.rot90(grid, k).reshape(9) == truth[sl]) & mask[sl]).sum()) for k in range(4))
+    return total
+
+
+def _new():
+    return {"n": 0, "ok": 0, "frames": 0, "det": 0, "n_oracle": 0, "ok_oracle": 0, "ok_rot": 0}
+
+
 def evaluate(labels: dict, cv: Cubevision, root: Path | None = None, limit: int | None = None) -> dict:
+    """Accuracy per (still|blurred) x (multi|single): frames with >= 2 faces visible, where cubevision keeps
+    the cells in cube order (output.rs: IN_ORDER = 0.97), and with 1 face, where its rotation is left free."""
     caps: dict[str, cv2.VideoCapture] = {}
-    acc = {k: {"n": 0, "ok": 0, "frames": 0, "det": 0, "n_oracle": 0, "ok_oracle": 0}
-           for k in ("still", "blurred")}
+    acc = {f"{b}/{g}": _new() for b in ("still", "blurred") for g in ("multi", "single")}
     gate = {"n": 0, "ok": 0}
+    skipped = {"pose_failed": 0, "nothing_visible": 0}
     for fr in labels["frames"][:limit]:
         clip = labels["clips"][fr["clip"]]
         K, dist = np.array(clip["K"], float), np.array(clip.get("dist") or np.zeros(5), float)
         size = tuple(clip["size"])
         pose = pose_from_corners({n: tuple(p) for n, p in fr["corners"].items()}, K, dist)
         if pose is None:
+            skipped["pose_failed"] += 1
             continue
         mask = visible_facelets(pose, K, size)
         mask[list(fr["hidden"])] = False
         if not mask.any():
+            skipped["nothing_visible"] += 1
             continue
         if fr["clip"] not in caps:
             vp = Path(clip["video"])
             caps[fr["clip"]] = cv2.VideoCapture(str(vp if vp.is_absolute() or root is None else root / vp))
         cap = caps[fr["clip"]]
-        cap.set(cv2.CAP_PROP_POS_FRAMES, int(fr["index"]))
+        cap.set(cv2.CAP_PROP_POS_FRAMES, int(fr["index"]))   # exact only for intra-coded/well-indexed video
         ok, img = cap.read()
         if not ok:
             raise RuntimeError(f"cannot read frame {fr['index']} of {clip['video']}")
         truth = np.array([FACES.index(c) for c in clip["state"]])
-        a = acc["blurred" if fr["blurred"] else "still"]
+        nfaces = sum(int(mask[9 * f:9 * f + 9].sum()) >= MIN_FACE_FACELETS for f in range(6))
+        a = acc[f"{'blurred' if fr['blurred'] else 'still'}/{'multi' if nfaces >= 2 else 'single'}"]
         a["frames"] += 1
-        box = cv.detect(img)
         a["n"] += int(mask.sum())
+        gate["n"] += int(mask.sum())
+        box = cv.detect(img)
         if box is not None:
             a["det"] += 1
             present, st = cv.read(cv.crop(img, box))
-            hit = predicted_colours(st) == truth
+            pred = predicted_colours(st)
+            hit = pred == truth
             a["ok"] += int((hit & mask).sum())
+            a["ok_rot"] += best_rotation_hits(pred, truth, mask)
             g = mask & (present[np.arange(54) // 9] >= 0.5) & (st[..., 6].reshape(54) <= 0.5)
-            gate["n"] += int(mask.sum())
             gate["ok"] += int((hit & g).sum())
-        else:
-            gate["n"] += int(mask.sum())
         _, st_o = cv.read(cv.crop(img, oracle_box(fr["corners"], K)))
         a["n_oracle"] += int(mask.sum())
         a["ok_oracle"] += int(((predicted_colours(st_o) == truth) & mask).sum())
     for c in caps.values():
         c.release()
-    return {"splits": acc, "gate": gate}
+    return {"splits": acc, "gate": gate, "skipped": skipped}
 
 
 def _pct(ok, n):
     return f"{100 * ok / n:.1f}%" if n else "n/a"
 
 
+def _row(name, a):
+    return (f"{name:14s} frames={a['frames']:4d} detected={_pct(a['det'], a['frames']):>6s} "
+            f"visible-colour accuracy={_pct(a['ok'], a['n']):>6s} ({a['ok']}/{a['n']})  "
+            f"[oracle crop {_pct(a['ok_oracle'], a['n_oracle'])}]  "
+            f"[best-of-4 face rotations {_pct(a['ok_rot'], a['n'])}]")
+
+
 def report(res: dict) -> str:
     lines = []
-    tot = {"n": 0, "ok": 0, "frames": 0, "det": 0, "n_oracle": 0, "ok_oracle": 0}
     for name, a in res["splits"].items():
-        for k in tot:
-            tot[k] += a[k]
-        lines.append(f"{name:8s} frames={a['frames']:4d} detected={_pct(a['det'], a['frames']):>6s} "
-                     f"visible-colour accuracy={_pct(a['ok'], a['n']):>6s} ({a['ok']}/{a['n']})  "
-                     f"[oracle crop {_pct(a['ok_oracle'], a['n_oracle'])}]")
-    lines.append(f"{'all':8s} frames={tot['frames']:4d} detected={_pct(tot['det'], tot['frames']):>6s} "
-                 f"visible-colour accuracy={_pct(tot['ok'], tot['n']):>6s} ({tot['ok']}/{tot['n']})  "
-                 f"[oracle crop {_pct(tot['ok_oracle'], tot['n_oracle'])}]")
-    g = res["gate"]
+        lines.append(_row(name, a))
+    for label, keys in (("still", ("still/multi", "still/single")), ("blurred", ("blurred/multi", "blurred/single")),
+                        ("all multi-face", ("still/multi", "blurred/multi")),
+                        ("all", tuple(res["splits"]))):
+        tot = _new()
+        for k in keys:
+            for f in tot:
+                tot[f] += res["splits"][k][f]
+        lines.append(_row(label, tot))
+    g, sk = res["gate"], res["skipped"]
     lines.append(f"abstain-aware (face present>=0.5 and sticker not hidden counts as answered; misses count wrong): "
                  f"{_pct(g['ok'], g['n'])}")
+    lines.append(f"skipped frames: pose failed={sk['pose_failed']}, nothing visible={sk['nothing_visible']}")
+    lines.append("multi = >=2 faces visible (cells in cube order, 0.97); single = 1 face (rotation free, see "
+                 "output.rs:16-19): read the multi rows as the baseline, best-of-4 as an upper bound for single")
     return "\n".join(lines)
 
 
