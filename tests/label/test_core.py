@@ -79,3 +79,25 @@ def test_append_frame_accumulates_and_roundtrips(tmp_path):
 
 def test_load_labels_missing_file_is_empty(tmp_path):
     assert load_labels(tmp_path / "none.json") == {"clips": {}, "frames": []}
+
+
+def _frame(index, pose, vis):
+    return dict(index=index, corners={}, pose=pose, visible=vis, hidden=[], blurred=False)
+
+
+def test_append_frame_replaces_same_clip_index_and_rejects_clip_name_clash(tmp_path):
+    import pytest
+    path = tmp_path / "labels.json"
+    K = default_K(640, 480); pose = look_at_pose((5, 4, 8))
+    vis = visible_facelets(pose, K, (640, 480))
+    clip = dict(video="a/x.mp4", state=SOLVED, K=K, size=(640, 480))
+    append_frame(path, "x", clip, _frame(15, pose, vis))
+    f = _frame(15, pose, vis); f["blurred"] = True
+    append_frame(path, "x", clip, f)
+    frames = load_labels(path)["frames"]
+    assert len(frames) == 1 and frames[0]["blurred"] is True
+    with pytest.raises(ValueError, match="already has a clip"):
+        append_frame(path, "x", dict(clip, video="b/x.mp4"), _frame(30, pose, vis))
+    with pytest.raises(ValueError, match="already has a clip"):
+        append_frame(path, "x", dict(clip, state="U" * 54), _frame(30, pose, vis))
+    assert len(load_labels(path)["frames"]) == 1

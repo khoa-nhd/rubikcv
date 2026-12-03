@@ -67,16 +67,28 @@ def load_labels(path) -> dict:
     return json.loads(p.read_text())
 
 
+def check_clip(path, name: str, clip: dict) -> None:
+    """Raise ValueError if `name` is already in the label file for a different video or state."""
+    old = load_labels(path)["clips"].get(name)
+    if old is not None and (old["video"] != str(clip["video"]) or old["state"] != clip["state"]):
+        raise ValueError(f"{path} already has a clip named {name!r} for a different video or "
+                         f"state ({old['video']}); rename the video file or use another --out")
+
+
 def append_frame(path, name: str, clip: dict, frame: dict) -> None:
-    """Add one accepted frame (and its clip, if new) to the label file.
+    """Add one accepted frame (and its clip, if new) to the label file; a frame with the same
+    (clip, index) is replaced.
 
     clip: video, state, K, size.  frame: index, corners, pose, visible, hidden, blurred.
     """
+    check_clip(path, name, clip)
     data = load_labels(path)
     data["clips"].setdefault(name, {
         "video": str(clip["video"]), "state": clip["state"],
         "K": np.asarray(clip["K"], float).tolist(), "size": [int(v) for v in clip["size"]]})
     pose = frame["pose"]
+    data["frames"] = [f for f in data["frames"]
+                      if not (f["clip"] == name and f["index"] == int(frame["index"]))]
     data["frames"].append({
         "clip": name, "index": int(frame["index"]),
         "corners": {n: [float(x), float(y)] for n, (x, y) in frame["corners"].items()},
