@@ -6,13 +6,21 @@ Modes
   the 6 centre stickers seen at capture time, tracking restarts from that state and
   `state` (reason "scan") + `status` track are emitted.
 - "track": track_pose from the previous raw pose; when it finds no body fit, the pose is
-  re-acquired from full face grids (acquire_pose, then track_pose from it). Each frame with a
-  pose emits a smoothed `pose` (tracking true) first, then the MoveRecognizer events. The
-  recognizer gets the body inliers' colours as `observed` only on frames where no layer is
-  seen turning; those stickers also nudge the colour classifier (EMA) when they agree.
+  re-acquired from full face grids (acquire_pose, then track_pose from it). If no grid
+  agrees with the believed state, the believed state and its 1-2 move neighbours are ranked
+  by grid agreement (resync.grid_candidates); those whose grids fit one rigid pose
+  (acquire_pose max_err) compete, and a unique best one becomes the state: `state` (reason
+  "resync") is emitted and the pose is acquired against it.
+  Each frame with a pose emits a smoothed `pose` (tracking true) first, then the
+  MoveRecognizer events. `observed` for the recognizer is built from the body pose by
+  position only (observe_facelets: labels as detected, whatever the believed state says),
+  leaving out the layer the turn estimate reports at an off-register angle. Body inliers
+  that agree with the state nudge the colour classifier (EMA) on frames with no turn.
 - "lost": LOST_FRAMES consecutive frames without a pose (a `pose` with tracking false repeats
-  the last pose meanwhile), or the recognizer's colour check failing. Regaining the pose
-  emits `status` track; the recognizer reports its own lost/track transitions.
+  the last pose meanwhile) - message "cube not found", or MISMATCH_MESSAGE when the last
+  failure saw face grids that matched no candidate state - or the recognizer's colour check
+  failing (MISMATCH_MESSAGE). Regaining the pose emits `status` track; the recognizer
+  reports its own lost/track transitions.
 """
 from __future__ import annotations
 
@@ -20,15 +28,16 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 from . import events
-from .cube.geometry import FACES
+from .cube.geometry import FACES, layer_mask
 from .cube.model import SOLVED
+from .tracking import resync
 from .tracking.filters import PoseFilter
-from .tracking.recognizer import MoveRecognizer
+from .tracking.recognizer import MISMATCH_MESSAGE, MoveRecognizer, off_register
 from .tracking.scan import ScanSession
 from .vision.camera import Intrinsics
 from .vision.colors import ColorClassifier
 from .vision.faces import FaceGrid, find_face_grids
-from .vision.pose import PoseResult, acquire_pose, track_pose
+from .vision.pose import ACQUIRE_CHECK_PX, PoseResult, acquire_pose, observe_facelets, track_pose
 from .vision.stickers import Sticker, detect_stickers
 from .vision.turn import estimate_turn
 
@@ -72,6 +81,8 @@ class Pipeline:
         self._failed = 0
         self._pose_lost = False
         self._colour_lost = False
+        self._grid_mismatch = False # last failed frame saw grids matching no candidate state
+        self._pending: list[dict] = []
 
     def start_scan(self) -> list[dict]:
         self._start_tracking(self.facelets)
@@ -127,18 +138,23 @@ class Pipeline:
         return out
 
     def _locate(self, stickers, labels) -> PoseResult | None:
-        facelets = self.facelets
+        self._grid_mismatch = False
         res = None
         if self._pose is not None:
-            res = track_pose(stickers, labels, self._pose, facelets, self.intr)
+            res = track_pose(stickers, labels, self._pose, self.facelets, self.intr)
         if res is not None:
             return res
         grids = find_face_grids(stickers)
         if not grids:
             return None
-        acq = acquire_pose(grids, _grid_labels(grids, stickers, labels), facelets, self.intr)
+        grid_labels = _grid_labels(grids, stickers, labels)
+        acq = acquire_pose(grids, grid_labels, self.facelets, self.intr)
         if acq is None:
-            return None
+            acq = self._acquire_resync(grids, grid_labels)
+            if acq is None:
+                self._grid_mismatch = True
+                return None
+        facelets = self.facelets
         pose, mapping = acq
         res = track_pose(stickers, labels, pose, facelets, self.intr)
         if res is not None:
@@ -148,8 +164,25 @@ class Pipeline:
         outliers = [k for k in range(len(stickers)) if k not in inliers]
         return PoseResult(pose, inliers, outliers, float("nan"))
 
+    def _acquire_resync(self, grids, grid_labels):
+        """No grid agrees with the believed state: acquire against its unique best 1-2 move
+        neighbour whose grids fit one rigid pose, adopting that state."""
+        fits = {}
+        ranked = []
+        for m, n, s in resync.grid_candidates(self.facelets, grid_labels):
+            if s not in fits:
+                fits[s] = acquire_pose(grids, grid_labels, s, self.intr, ACQUIRE_CHECK_PX)
+            if fits[s] is not None:
+                ranked.append((m, n, s))
+        found = resync.pick_unique(ranked)
+        if found is None:
+            return None
+        self._pending += self._recognizer.adopt(found)
+        return fits[found]
+
     def _track_step(self, stickers, labels, ts) -> list[dict]:
         out: list[dict] = []
+        self._pending = []
         res = self._locate(stickers, labels)
         if res is None:
             self._failed += 1
@@ -158,17 +191,21 @@ class Pipeline:
             out += self._recognizer_step(None, {}, ts)
             if self._failed >= LOST_FRAMES and not self._pose_lost:
                 self._pose_lost = True
-                out.append(events.status("lost", "cube not found"))
+                out.append(events.status(
+                    "lost", MISMATCH_MESSAGE if self._grid_mismatch else "cube not found"))
             return out
         self._failed = 0
         self._pose = res.pose
         q, t = self._filter.update(quat_wxyz(res.pose.R), res.pose.t, ts)
         self._last_qt = (q, t)
         out.append(events.pose(q, t, True, ts))
+        out += self._take_pending()
         est = estimate_turn(stickers, labels, res, self.facelets, self.intr)
-        observed = {}
+        exclude = None
+        if est.face is not None and off_register(est.angle):
+            exclude = layer_mask(est.face)       # that layer is off the body's sticker grid
+        observed = observe_facelets(stickers, labels, res.pose, self.intr, exclude)
         if est.face is None:
-            observed = {fi: labels[k] for k, fi in res.inliers.items()}
             self._learn_colours(stickers, labels, res)
         self.last_debug.update(pose=res.pose, turn=est)
         out += self._recognizer_step(est, observed, ts)
@@ -178,12 +215,20 @@ class Pipeline:
                 out.append(events.status("track", "cube found"))
         return out
 
+    def _take_pending(self) -> list[dict]:
+        evs, self._pending = self._pending, []
+        self._note_status(evs)
+        return evs
+
     def _recognizer_step(self, est, observed, ts) -> list[dict]:
         evs = self._recognizer.step(est, observed, ts)
+        self._note_status(evs)
+        return evs
+
+    def _note_status(self, evs) -> None:
         for e in evs:
             if e["type"] == "status":
                 self._colour_lost = e["mode"] == "lost"
-        return evs
 
     def _learn_colours(self, stickers, labels, res: PoseResult) -> None:
         facelets = self.facelets

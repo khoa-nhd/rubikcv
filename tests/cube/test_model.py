@@ -29,3 +29,12 @@ def test_parse():
 def test_all_moves_and_invert():
     assert len(ALL_MOVES) == 18
     assert invert("R U2 F'") == ["F", "U2", "R'"]
+
+
+def test_sequence_perm_matches_apply_moves():
+    import numpy as np
+    from rubikcv.cube.model import sequence_perm
+    start = apply_moves(SOLVED, "R U2 F' L")
+    for seq in ([], ["R"], ["U", "F'"], ["B2", "D", "L'"]):
+        got = "".join(np.array(list(start))[sequence_perm(seq)])
+        assert got == apply_moves(start, seq)

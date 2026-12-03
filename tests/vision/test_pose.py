@@ -151,3 +151,33 @@ def test_track_pose_with_occluders_over_20_seeds():
         if res is not None and _rot_err(res.pose, true) < 3.0:
             good += 1
     assert good >= 18
+
+
+def test_observe_facelets_by_position_ignores_the_believed_state():
+    from rubikcv.vision.pose import observe_facelets
+    fl, true, fr = _frame(seed=4)
+    stickers = detect_stickers(fr.image)
+    labels = _labels(stickers)
+    obs = observe_facelets(stickers, labels, true, INTR)
+    seen = {i for i in match(fr, stickers, tol=5.0) if i is not None}
+    assert len(seen) >= 20 and set(obs) == seen
+    assert all(fl[i] == c for i, c in obs.items())          # the rendered colours, whatever
+    ex = layer_mask("R")
+    obs_ex = observe_facelets(stickers, labels, true, INTR, exclude=ex)
+    assert set(obs_ex) == {i for i in seen if not ex[i]}
+    assert observe_facelets([], [], true, INTR) == {}
+
+
+def test_acquire_pose_max_err_rejects_inconsistent_grid_rotations():
+    from rubikcv.cube.model import SOLVED, apply_moves
+    truth = apply_moves(SOLVED, "B D2")
+    img = render_cube(truth, look_at_pose((6, 5, 7)), K, SIZE).image
+    stickers = detect_stickers(img)
+    grids = find_face_grids(stickers)
+    labels = ["".join(_labels(g.stickers)) for g in grids]
+    assert len(grids) == 3
+    assert acquire_pose(grids, labels, truth, INTR, max_err=12.0) is not None
+    # "F' U2" shows the same three grids by colour, but only with rotations no rigid cube has
+    other = apply_moves(SOLVED, "F' U2")
+    assert acquire_pose(grids, labels, other, INTR) is not None
+    assert acquire_pose(grids, labels, other, INTR, max_err=12.0) is None

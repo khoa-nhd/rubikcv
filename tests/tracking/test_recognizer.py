@@ -165,3 +165,58 @@ def test_no_resync_while_turning():
     for i, a in enumerate([30, 40, 50, 60, 50, 40, 50, 60]):
         out += r.step(est("R", a), obs, i)
     assert [e for e in out if e["type"] in ("state", "status")] == []
+
+
+def test_static_in_register_estimate_is_not_a_turn():
+    # a layer that is at 90 from the first frame it is seen was never seen moving
+    r, frames = run([90] * 20)
+    assert moves(frames) == [] and r.state_name == "idle"
+    r, frames = run([0, 0, -90, -90, -90, None, None, -90, 90, -90, -90])   # tie-flips too
+    assert moves(frames) == [] and r.state_name == "idle"
+
+
+def test_in_register_then_another_quarter_is_a_turn():
+    # the early part of a half turn went unseen (layer edge-on): 90 then 180 is movement
+    r, frames = run([90, None, 180, 180, 180])
+    assert moves(frames) == ["R2"]
+
+
+def test_static_in_register_estimate_goes_to_colour_search():
+    r = MoveRecognizer(SOLVED)
+    target = apply_moves(SOLVED, "R")
+    out = [e for i in range(5) for e in r.step(est("R", 90), observed_of(target), i / 30)]
+    assert [e for e in out if e["type"] == "move"] == []
+    assert {"type": "state", "facelets": target, "reason": "resync"} in out
+    assert r.facelets == target
+
+
+def test_quick_inverse_without_progress_is_not_committed():
+    # R is turned for real, then within a second R' "happens" with one off-register frame
+    r, frames = run([0, 20, 45, 70, 90, 90, 90, -30, -90, -90, -90, -90])
+    assert moves(frames) == ["R"]
+    assert r.facelets == apply_moves(SOLVED, "R") and r.state_name == "idle"
+    # the next observed mismatch frame searches at once: the cube really is back at solved
+    out = r.step(None, observed_of(SOLVED), 1.0)
+    assert {"type": "state", "facelets": SOLVED, "reason": "resync"} in out
+
+
+def test_real_quick_inverse_is_committed():
+    r, frames = run([0, 20, 45, 70, 90, 90, 90, -20, -45, -70, -90, -90, -90])
+    assert moves(frames) == ["R", "R'"] and r.facelets == SOLVED
+
+
+def test_mismatch_lost_message():
+    r = MoveRecognizer(SOLVED)
+    out = [e for i in range(5) for e in r.step(None, {i: "U" for i in range(54)}, i / 30)]
+    assert [e["message"] for e in out if e["type"] == "status"] == [rec.MISMATCH_MESSAGE]
+
+
+def test_adopt_announces_resync_and_ends_lost():
+    r = MoveRecognizer(SOLVED)
+    for i in range(5):
+        r.step(None, {i: "U" for i in range(54)}, i / 30)
+    target = apply_moves(SOLVED, "F2 D")
+    out = r.adopt(target)
+    assert out[0] == {"type": "state", "facelets": target, "reason": "resync"}
+    assert [e["mode"] for e in out if e["type"] == "status"] == ["track"]
+    assert r.facelets == target

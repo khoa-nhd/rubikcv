@@ -28,6 +28,8 @@ LONE_TURN_DEG = 12.0        # same test against prev (no body fit to compare): a
                             # error prev may carry (8 deg tested), below Task 7's 15 deg turn
 AXIS_TOL_DEG = 30.0         # how close that rotation's axis must be to a face normal
 LAYER_SHARE = 0.75          # share of a fit's inliers in one layer for it to be that layer
+OBSERVE_PITCH = 0.4        # max centre distance for observe_facelets, in projected pitches
+ACQUIRE_CHECK_PX = 2 * REPROJ_PX   # max corner error of a grid-only acquisition (resync)
 CLEAN_PX = 1.2              # mean corner error under which an all-inlier no-turn fit is final
 SCORE_PX = 3.0              # corner error at which a sticker stops supporting a hypothesis
 
@@ -96,8 +98,12 @@ def _plane_coords(face: int, pts: np.ndarray) -> np.ndarray:
 
 
 def acquire_pose(grids: list[FaceGrid], labels_per_grid: list[str], facelets: str,
-                 intr: Intrinsics) -> tuple[Pose, dict[int, int]] | None:
-    """Pose from full face grids. Mapping keys are k*9+j for sticker j of grid k."""
+                 intr: Intrinsics, max_err: float | None = None) -> tuple[Pose, dict[int, int]] | None:
+    """Pose from full face grids. Mapping keys are k*9+j for sticker j of grid k.
+
+    max_err: when given, None unless every used corner reprojects within max_err px (grids
+    whose in-plane rotations, chosen by colour, are not consistent with one rigid cube fail).
+    """
     obj, img = [], []
     mapping: dict[int, int] = {}
     for k, (g, labels) in enumerate(zip(grids, labels_per_grid)):
@@ -122,15 +128,17 @@ def acquire_pose(grids: list[FaceGrid], labels_per_grid: list[str], facelets: st
     if not ok:
         return None
     rvec, tvec = cv2.solvePnPRefineLM(obj_a, img_a, intr.K, _dist(intr), rvec, tvec)
+    if max_err is not None:
+        proj = _project(obj_a, rvec, tvec, intr)
+        if np.linalg.norm(proj - img_a, axis=1).max() > max_err:
+            return None
     return _from_cv(rvec, tvec), mapping
 
 
 def _match(centers: np.ndarray, labels, facelets: str, rvec, tvec, intr: Intrinsics,
            allowed: np.ndarray) -> list[tuple[int, int]]:
     """Hungarian matching of detections to allowed camera-facing stickers projected with (rvec, tvec)."""
-    R = cv2.Rodrigues(rvec)[0]
-    cam = _CENTERS @ R.T + tvec.ravel()
-    facing = np.flatnonzero((np.einsum("ij,ij->i", _NORMALS @ R.T, cam) < 0) & allowed)
+    facing = _facing(cv2.Rodrigues(rvec)[0], tvec, allowed)
     if len(facing) == 0:
         return []
     proj = _project(_CENTERS[facing], rvec, tvec, intr)
@@ -144,6 +152,37 @@ def _match(centers: np.ndarray, labels, facelets: str, rvec, tvec, intr: Intrins
     rows, cols = linear_sum_assignment(cost)
     return [(int(r), int(facing[c])) for r, c in zip(rows, cols)
             if cost[r, c] <= GATE_PITCH * pitch[c]]
+
+
+def _facing(R: np.ndarray, t: np.ndarray, allowed: np.ndarray) -> np.ndarray:
+    cam = _CENTERS @ R.T + np.asarray(t, np.float64).ravel()
+    return np.flatnonzero((np.einsum("ij,ij->i", _NORMALS @ R.T, cam) < 0) & allowed)
+
+
+def observe_facelets(stickers: list[Sticker], labels, pose: Pose, intr: Intrinsics,
+                     exclude: np.ndarray | None = None) -> dict[int, str]:
+    """{facelet index: detected label} by position only: the camera-facing stickers of the
+    body pose (minus `exclude`, a (54,) mask) are projected and paired one-to-one with the
+    nearest detections within OBSERVE_PITCH projected pitches; labels play no part, so
+    stickers that disagree with the believed state are reported as they are."""
+    if not stickers:
+        return {}
+    allowed = np.ones(54, bool) if exclude is None else ~np.asarray(exclude, bool)
+    rvec, tvec = _to_cv(pose)
+    facing = _facing(np.asarray(pose.R, np.float64), tvec, allowed)
+    if len(facing) == 0:
+        return {}
+    proj = _project(_CENTERS[facing], rvec, tvec, intr)
+    pc = _project(_CORNERS[facing], rvec, tvec, intr)
+    pitch = np.linalg.norm(pc - np.roll(pc, -1, axis=1), axis=2).max(axis=1) / 0.86
+    centers = np.array([s.center for s in stickers], np.float64)
+    cost = np.linalg.norm(centers[:, None] - proj[None], axis=2)
+    gate = OBSERVE_PITCH * pitch
+    # out-of-gate pairs all cost the same, so an unseen sticker cannot pull a detection
+    # away from the sticker it belongs to
+    capped = np.where(cost <= gate[None], cost, 1e6)
+    rows, cols = linear_sum_assignment(capped)
+    return {int(facing[c]): str(labels[r]) for r, c in zip(rows, cols) if cost[r, c] <= gate[c]}
 
 
 def _corner_errors(quads: np.ndarray, facelet_ids: list[int], rvec, tvec, intr) -> np.ndarray:

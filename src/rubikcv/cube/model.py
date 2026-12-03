@@ -34,6 +34,16 @@ def _perm(move: str) -> np.ndarray:
     return _PERMS[move]
 
 
+def sequence_perm(moves: list[str]) -> np.ndarray:
+    """Index array P with apply_moves(f, moves) == "".join(np.array(list(f))[P])."""
+    perm = np.arange(54)
+    for m in moves:
+        if m not in ALL_MOVES:
+            raise ValueError(f"invalid move: {m!r}")
+        perm = perm[_perm(m)]
+    return perm
+
+
 def parse_moves(s: str) -> list[str]:
     moves = s.split()
     for m in moves:

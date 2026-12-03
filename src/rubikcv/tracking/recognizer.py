@@ -1,8 +1,14 @@
 """Per-frame turn estimates -> committed moves, live turn angles and colour resync.
 
 States
-- Idle: a candidate starts when an estimate names a face with |angle| >= START_DEG; after
-  START_FRAMES such frames on the same face we enter Turning. None frames (no estimate, or
+- Idle: a candidate starts when an estimate names a face with |angle| >= START_DEG. A
+  candidate only becomes a turn once it has been seen moving: some frame at an off-register
+  angle (farther than SNAP_TOL from every k*90), or in-register frames at two different k.
+  A layer seen only in register, at one k*90, is a static disagreement between the cube and
+  the believed state (e.g. a missed move), not a turn: such frames also go to the colour
+  check below, which resyncs (or reports lost) after MISMATCH_FRAMES of them. After
+  START_FRAMES candidate frames on the same face, once it has been seen moving, we enter
+  Turning. None frames (no estimate, or
   estimate.face None) neither advance nor reset a candidate for up to NONE_HOLD frames; a
   frame with |angle| < START_DEG resets it, one for another face restarts it on that face.
 - Turning on face X: every frame emits one `turn` event with the tracked angle.
@@ -21,21 +27,30 @@ States
     After NONE_HOLD consecutive noise frames the next one ends the turn: commit if the
     tracked angle is within SNAP_TOL of a nonzero k*90, else cancel.
   * Commit: apply the move to `facelets`, emit `move` then the Idle `turn` (None, 0).
+  * Oscillation guard: a move that undoes the previous committed move within OSC_SECONDS,
+    from a turn with fewer than OSC_PROGRESS frames at off-register angles (no real angle
+    progress), is not committed; the turn ends and the next Idle frame with an observation
+    runs the colour search at once (resync, or lost).
 - Entering Idle (and the first step) emits `turn` (None, 0) once.
-- Resync (Idle without a pending candidate, frames with non-empty `observed` only): a frame
+- Resync (Idle without a candidate that has been seen moving, frames with non-empty
+  `observed` only; a resync drops any candidate, measured against the old state): a frame
   is a mismatch frame when >= MISMATCH_MIN observed facelets differ from `facelets`; every
   MISMATCH_FRAMES consecutive mismatch frames, all 1- and 2-move sequences are tried (pairs
   on the same face are skipped: they reduce to a single move or none). The best by
   mismatches against the latest observation is accepted if it has <= 1 mismatch and a unique
   resulting state among the best, shortest candidates; then `state` (reason "resync") is
   emitted. Otherwise `status` lost is emitted once per lost episode and the search retries
-  every MISMATCH_FRAMES frames. Leaving a lost episode emits `status` track.
+  every MISMATCH_FRAMES frames. Leaving a lost episode emits `status` track. The search
+  is resync.search_observed (1-2 move neighbours, unique best, <= 1 mismatch).
+- adopt(facelets): the caller found the state by other means (resync at acquisition): it
+  becomes the believed state, `state` (reason "resync") is emitted, and a lost episode ends.
 """
 from __future__ import annotations
 
 from .. import events
-from ..cube.model import ALL_MOVES, apply_moves
+from ..cube.model import apply_moves, invert
 from ..vision.turn import TurnEstimate
+from . import resync
 
 START_DEG = 15
 START_FRAMES = 2
@@ -44,16 +59,21 @@ SNAP_FRAMES = 3
 MISMATCH_MIN = 3
 MISMATCH_FRAMES = 5
 NONE_HOLD = 15          # noise frames tolerated while Turning (or by an Idle candidate)
-RESYNC_MAX_MISMATCH = 1
+OSC_SECONDS = 1.0       # an inverse move this soon after a move is checked for progress
+OSC_PROGRESS = 2        # off-register frames a turn needs for such a move to be real
+MISMATCH_MESSAGE = "state mismatch – rescan"
 
 _SUFFIX = {1: "", 2: "2", 3: "'"}
-_SEQUENCES = [[m] for m in ALL_MOVES] + [[a, b] for a in ALL_MOVES for b in ALL_MOVES
-                                         if a[0] != b[0]]
 
 
 def _near_k(angle: float) -> tuple[int, float]:
     k = round(angle / 90.0)
     return k, abs(angle - 90.0 * k)
+
+
+def off_register(angle: float) -> bool:
+    """Farther than SNAP_TOL from every multiple of 90 degrees (a layer between positions)."""
+    return _near_k(angle)[1] > SNAP_TOL
 
 
 def _unwrap(angle: float, prev: float) -> float:
@@ -78,6 +98,7 @@ class MoveRecognizer:
         self._clear_candidate()
         self._mismatch_frames = 0
         self._lost = False
+        self._last_move: tuple[str, float] | None = None   # (move, ts) of the last commit
 
     @property
     def state_name(self) -> str:
@@ -91,6 +112,8 @@ class MoveRecognizer:
         self._noise = 0         # consecutive None / ignored frames
         self._snap_k = None
         self._snap_n = 0
+        self._progress = 0      # frames of this candidate / turn at off-register angles
+        self._ks: set[int] = set()  # k of its in-register frames (k*90)
 
     def _enter_idle(self, out: list[dict]):
         self._turning = False
@@ -102,9 +125,32 @@ class MoveRecognizer:
         k %= 4
         if k:
             m = face + _SUFFIX[k]
-            self.facelets = apply_moves(self.facelets, [m])
-            out.append(events.move(m, ts))
+            if self._oscillates(m, ts):
+                self._last_move = None
+                self._mismatch_frames = MISMATCH_FRAMES - 1    # search on the next mismatch
+            else:
+                self.facelets = apply_moves(self.facelets, [m])
+                self._last_move = (m, ts)
+                out.append(events.move(m, ts))
         self._enter_idle(out)
+
+    def _oscillates(self, m: str, ts: float) -> bool:
+        if self._last_move is None or self._progress >= OSC_PROGRESS:
+            return False
+        last, last_ts = self._last_move
+        return invert([last]) == [m] and ts - last_ts <= OSC_SECONDS
+
+    def _track(self, angle: float):
+        self._angle = angle
+        if off_register(angle):
+            self._progress += 1
+        else:
+            self._ks.add(_near_k(angle)[0])
+
+    @property
+    def _moving(self) -> bool:
+        """The candidate / turn has been seen moving, not only resting at one k*90."""
+        return self._progress > 0 or len(self._ks) > 1
 
     def _snap(self, angle: float, ts: float, out: list[dict]) -> bool:
         """Count a frame at `angle`; True when the turn ended (committed or cancelled)."""
@@ -152,7 +198,7 @@ class MoveRecognizer:
             out.append(events.turn(self._face, self._angle))
             return
         self._noise = 0
-        self._angle = _unwrap(turn.angle, self._angle)
+        self._track(_unwrap(turn.angle, self._angle))
         if self._snap(self._angle, ts, out):
             return
         out.append(events.turn(self._face, self._angle))
@@ -164,12 +210,12 @@ class MoveRecognizer:
                 if self._noise > NONE_HOLD:
                     self._clear_candidate()
         elif abs(turn.angle) >= START_DEG:
-            if turn.face != self._face:
+            if turn.face != self._face or not self._count:
                 self._clear_candidate()
             prev = self._angle if self._count else 0.0
             self._face, self._count, self._noise = turn.face, self._count + 1, 0
-            self._angle = _unwrap(turn.angle, prev)
-            if self._count >= START_FRAMES:
+            self._track(_unwrap(turn.angle, prev))
+            if self._count >= START_FRAMES and self._moving:
                 self._turning = True
                 self._mismatch_frames = 0
                 self._count = 0
@@ -178,16 +224,29 @@ class MoveRecognizer:
                 return
         else:
             self._clear_candidate()
-        if self._count == 0 and observed:
+        if observed and (self._count == 0 or not self._moving):
+            before = self.facelets
             self._check_colours(observed, out)
+            if self.facelets != before:
+                self._clear_candidate()      # it was measured against the old state
 
     # --- colour resync -------------------------------------------------------------------
-    @staticmethod
-    def _mismatch(facelets: str, observed: dict[int, str]) -> int:
-        return sum(1 for i, c in observed.items() if facelets[i] != c)
+    def adopt(self, facelets: str) -> list[dict]:
+        """Take a state found by other means (acquisition-time resync) as the believed one."""
+        out: list[dict] = []
+        self.facelets = facelets
+        self._mismatch_frames = 0
+        self._last_move = None
+        if self._turning or self._count:
+            self._enter_idle(out)
+        out.append(events.state(facelets, "resync"))
+        if self._lost:
+            self._lost = False
+            out.append(events.status("track", "resynced from colours"))
+        return out
 
     def _check_colours(self, observed, out):
-        if self._mismatch(self.facelets, observed) < MISMATCH_MIN:
+        if resync.observed_mismatches(self.facelets, observed) < MISMATCH_MIN:
             self._mismatch_frames = 0
             if self._lost:
                 self._lost = False
@@ -196,26 +255,15 @@ class MoveRecognizer:
         self._mismatch_frames += 1
         if self._mismatch_frames % MISMATCH_FRAMES:
             return
-        found = self._search(observed)
+        found = resync.search_observed(self.facelets, observed)
         if found is not None:
             self.facelets = found
             self._mismatch_frames = 0
+            self._last_move = None
             out.append(events.state(found, "resync"))
             if self._lost:
                 self._lost = False
                 out.append(events.status("track", "resynced from colours"))
         elif not self._lost:
             self._lost = True
-            out.append(events.status("lost", "colours do not match any 1-2 move sequence"))
-
-    def _search(self, observed) -> str | None:
-        """State reached by the unique best 1-2 move sequence, or None."""
-        scored = []
-        for seq in _SEQUENCES:
-            s = apply_moves(self.facelets, seq)
-            scored.append((self._mismatch(s, observed), len(seq), s))
-        best = min(scored, key=lambda x: (x[0], x[1]))
-        if best[0] > RESYNC_MAX_MISMATCH:
-            return None
-        states = {s for m, n, s in scored if (m, n) == best[:2]}
-        return best[2] if len(states) == 1 else None
+            out.append(events.status("lost", MISMATCH_MESSAGE))
