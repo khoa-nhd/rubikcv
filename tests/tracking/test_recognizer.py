@@ -23,8 +23,9 @@ def moves(frames):
 
 
 def test_constants():
-    assert (rec.START_DEG, rec.START_FRAMES, rec.SNAP_TOL, rec.SNAP_FRAMES,
-            rec.MISMATCH_MIN, rec.MISMATCH_FRAMES) == (15, 2, 12, 3, 3, 5)
+    assert (rec.START_DEG, rec.START_MS, rec.SNAP_TOL, rec.SNAP_MS, rec.MIN_FRAMES,
+            rec.MISMATCH_MIN, rec.MISMATCH_FRAMES, rec.NONE_HOLD_MS) == \
+        (15, 30, 12, 60, 2, 3, 5, 520)
 
 
 def test_clockwise_commits_R_and_updates_state():
@@ -220,3 +221,19 @@ def test_adopt_announces_resync_and_ends_lost():
     assert out[0] == {"type": "state", "facelets": target, "reason": "resync"}
     assert [e["mode"] for e in out if e["type"] == "status"] == ["track"]
     assert r.facelets == target
+
+
+def run_at(angles, dt, face="R"):
+    r = MoveRecognizer(SOLVED)
+    return r, [r.step(est(face, a), {}, i * dt) for i, a in enumerate(angles)]
+
+
+def test_thresholds_are_times_not_frames():
+    # 15 fps: two in-register frames (66 ms) commit, as three do at 30 fps
+    assert moves(run_at([0, 30, 60, 90, 90], 1 / 15)[1]) == ["R"]
+    assert moves(run_at([0, 30, 60, 90, 90], 1 / 30)[1]) == []
+    # 15 fps: the noise hold is about half a second, i.e. 8 frames, not 15
+    r, frames = run_at([0, 30, 50] + [None] * 7, 1 / 15)
+    assert r.state_name == "turning"
+    r.step(None, {}, 10 / 15)
+    assert r.state_name == "idle" and r.facelets == SOLVED

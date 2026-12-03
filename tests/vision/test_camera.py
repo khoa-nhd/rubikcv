@@ -60,3 +60,53 @@ def test_calibrate_synthetic_chessboard():
     assert tuple(intr.size) == SIZE
     assert abs(intr.K[0, 0] - K[0, 0]) / K[0, 0] < 0.02
     assert abs(intr.K[1, 1] - K[1, 1]) / K[1, 1] < 0.02
+
+
+class _FakeCap:
+    """Delivers numbered frames every `dt` seconds, then fails after n frames."""
+
+    def __init__(self, n, dt=0.002):
+        self.n, self.dt, self.i = n, dt, 0
+
+    def read(self):
+        import time
+        time.sleep(self.dt)
+        if self.i >= self.n:
+            return False, None
+        self.i += 1
+        return True, np.full((2, 2, 3), self.i, np.uint8)
+
+
+def test_open_camera_default_size_is_640x480():
+    import inspect
+    from rubikcv.vision.camera import open_camera
+    assert inspect.signature(open_camera).parameters["size"].default == (640, 480)
+
+
+def test_latest_frame_reader_skips_to_the_newest_frame():
+    import threading
+    import time
+    from rubikcv.vision.camera import LatestFrameReader
+    reader = LatestFrameReader(_FakeCap(200))
+    got = []
+    for frame, ts in reader.frames(threading.Event()):
+        got.append((int(frame[0, 0, 0]), ts))
+        time.sleep(0.02)                       # a slow consumer
+    ids = [i for i, _ in got]
+    assert ids == sorted(set(ids)) and len(ids) < 100       # newest only, never repeated
+    assert all(b > a for (_, a), (_, b) in zip(got, got[1:]))
+    assert reader.failed                       # the camera stopped delivering frames
+
+
+def test_latest_frame_reader_stops_on_request():
+    import threading
+    from rubikcv.vision.camera import LatestFrameReader
+    reader = LatestFrameReader(_FakeCap(10 ** 6))
+    stop = threading.Event()
+    n = 0
+    for _ in reader.frames(stop):
+        n += 1
+        if n == 5:
+            stop.set()
+    reader.close()
+    assert n == 5 and not reader.failed

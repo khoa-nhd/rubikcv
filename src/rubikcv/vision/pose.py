@@ -21,6 +21,7 @@ MIN_GRID_MATCHES = 7        # of 9 labels that must agree with the state for a g
 REPROJ_PX = 6.0             # RANSAC / inlier threshold per corner
 GATE_PITCH = 0.6            # max centre distance for a match, in projected sticker pitches
 LABEL_PENALTY = 1e3         # added to the matching cost when colours disagree
+RANSAC_ITERS = 100          # with the prior pose and gated matches outliers are few
 TRACK_ITERS = 2             # match -> PnP rounds
 MIN_INLIERS = 3             # stickers (12 corners); a turning F or R layer can hide all but 3
 MIN_TURN_DEG = 3.0          # relative rotation below which two fits are the same body
@@ -70,10 +71,20 @@ def _dist(intr: Intrinsics) -> np.ndarray:
     return np.asarray(intr.dist, np.float64).ravel()
 
 
+_SHIFTS = np.array([[(i + s) % 4 for i in range(4)] for s in range(4)])   # (4 shifts, 4)
+
+
+def _align_many(quads: np.ndarray, targets: np.ndarray) -> np.ndarray:
+    """Per quad (n,4,2), the cyclic shift of its clockwise corners that best matches the
+    target corners TL,TR,BR,BL (n,4,2) (summed corner distance; first shift on ties)."""
+    cand = quads[:, _SHIFTS]                                          # (n,4,4,2)
+    cost = np.linalg.norm(cand - targets[:, None], axis=3).sum(axis=2)  # (n,4)
+    return cand[np.arange(len(quads)), cost.argmin(axis=1)]
+
+
 def _align(quad: np.ndarray, target: np.ndarray) -> np.ndarray:
     """Cyclic shift of the clockwise image quad whose corners best match target TL,TR,BR,BL."""
-    shifts = [np.roll(quad, -s, axis=0) for s in range(4)]
-    return min(shifts, key=lambda q: float(np.linalg.norm(q - target, axis=1).sum()))
+    return _align_many(np.asarray(quad, np.float64)[None], np.asarray(target, np.float64)[None])[0]
 
 
 def _grid_facelets(labels: str, facelets: str) -> np.ndarray | None:
@@ -209,13 +220,13 @@ def _fit_round(stickers, centers, labels, facelets, rvec, tvec, intr, allowed,
     det = [k for k, _ in pairs]
     fac = [i for _, i in pairs]
     guess = _project(_CORNERS[fac], rvec, tvec, intr)
-    quads = np.array([_align(stickers[k].quad, g) for k, g in zip(det, guess)], np.float64)
+    quads = _align_many(np.array([stickers[k].quad for k in det], np.float64), guess)
     obj = _CORNERS[fac].reshape(-1, 3).astype(np.float64)
     img = quads.reshape(-1, 2)
     if ransac:
         ok, r_new, t_new, _ = cv2.solvePnPRansac(
             obj, img, K, dist, rvec.copy(), tvec.copy(), useExtrinsicGuess=True,
-            iterationsCount=200, reprojectionError=REPROJ_PX, confidence=0.999,
+            iterationsCount=RANSAC_ITERS, reprojectionError=REPROJ_PX, confidence=0.999,
             flags=cv2.SOLVEPNP_ITERATIVE)
         if not ok:
             return None

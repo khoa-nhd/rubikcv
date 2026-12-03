@@ -4,8 +4,9 @@ centre colours, and assemble the 54-facelet state.
 ScanSession
 - A grid is followed from frame to frame while each of its 9 sticker centres stays within
   STABLE_PITCH grid pitches of where it was and keeps its colour (within SAME_FACE_DE); its
-  stickers are re-ordered to the first frame's order, in whichever of the 4 rotations fits. After STABLE_FRAMES consecutive
-  frames it is captured once: the per-channel median BGR of each of its 9 stickers.
+  stickers are re-ordered to the first frame's order, in whichever of the 4 rotations fits.
+  After STABLE_FRAMES consecutive frames it is captured once: the per-channel median BGR of
+  each of its 9 stickers.
   Labels play no part, so a colour the default palette misreads does not block capture.
 - A capture whose centre is within SAME_FACE_DE (Lab, L weighted as in the classifier) of an
   already captured centre is that face again: ignored if its 9 colours match the old
@@ -107,7 +108,8 @@ class _Track:
         last = bgr_to_lab(self.bgr[-1])
         for r in range(4):
             ids = _rot_ids(r)
-            if np.linalg.norm(centres[ids] - self.centres, axis=1).max() <= STABLE_PITCH * pitch                     and _lab_dist(bgr_to_lab(bgr[ids]), last).max() <= SAME_FACE_DE:
+            still = np.linalg.norm(centres[ids] - self.centres, axis=1).max() <= STABLE_PITCH * pitch
+            if still and _lab_dist(bgr_to_lab(bgr[ids]), last).max() <= SAME_FACE_DE:
                 self.centres = centres[ids]
                 self.bgr.append(bgr[ids])
                 return True

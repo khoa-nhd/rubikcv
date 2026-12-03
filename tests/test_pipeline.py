@@ -149,3 +149,17 @@ def test_debug_overlay_draws_on_a_copy():
     assert out.shape == img.shape and out.dtype == img.dtype
     assert (out != img).any()
     assert draw_overlay(img, {}).shape == img.shape
+
+
+def test_script_at_15_fps():
+    """~15 effective fps (frames 66 ms apart, 6 per move, one still frame between moves):
+    the recognizer counts time, not frames (final review I2)."""
+    script = ["R", "U", "R'", "U'", "F", "D2", "L'", "B"]
+    clip = list(script_clip(SOLVED, script, K, SIZE, fps=15.0, frames_per_move=6,
+                            hold_frames=1, drift_deg=10))
+    pipe = Pipeline(INTR)
+    pipe.reset(SOLVED)
+    evs = [e for fr in clip for e in pipe.process(fr.image, fr.ts)]
+    assert [e["move"] for e in _of(evs, "move")] == script
+    assert pipe.facelets == clip[-1].facelets
+    assert _of(evs, "state")[1:] == [] and not [e for e in _of(evs, "status") if e["mode"] == "lost"]

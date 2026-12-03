@@ -17,7 +17,8 @@ from .debug_overlay import draw_overlay
 from .pipeline import Pipeline
 from .server import EventServer
 from .sim.synth import default_K
-from .vision.camera import Intrinsics, load_intrinsics, open_camera, save_intrinsics
+from .vision.camera import (Intrinsics, LatestFrameReader, load_intrinsics, open_camera,
+                            save_intrinsics)
 
 CAMERA_JSON = "config/camera.json"
 WINDOW = "rubikcv"
@@ -65,15 +66,6 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 # --- frame sources: yield (frame_bgr, ts) -----------------------------------------------
-def _camera_frames(cap, stop: threading.Event) -> Iterator[tuple[np.ndarray, float]]:
-    t0 = time.perf_counter()
-    while not stop.is_set():
-        ok, frame = cap.read()
-        if not ok:
-            break
-        yield frame, time.perf_counter() - t0
-
-
 def _paced(frames, stop: threading.Event):
     """Real-time pacing of (frame, ts) pairs whose ts starts at 0."""
     t0 = time.perf_counter()
@@ -179,11 +171,14 @@ def cmd_run(a) -> None:
         raise SystemExit(f"cannot read camera {a.camera}")
     size = (frame.shape[1], frame.shape[0])
     pipe = Pipeline(_intrinsics(size))
+    reader = LatestFrameReader(cap)     # a slow frame skips camera frames, never lags behind
     try:
-        serve_pipeline(pipe, lambda stop: _camera_frames(cap, stop), pipe.start_scan(),
-                       a.host, a.port, not a.no_debug)
+        serve_pipeline(pipe, reader.frames, pipe.start_scan(), a.host, a.port, not a.no_debug)
     finally:
+        reader.close()
         cap.release()
+    if reader.failed:
+        print(f"camera {a.camera} stopped delivering frames (unplugged or in use?)")
 
 
 def cmd_replay(a) -> None:

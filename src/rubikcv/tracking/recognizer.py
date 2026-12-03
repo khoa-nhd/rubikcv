@@ -1,15 +1,20 @@
 """Per-frame turn estimates -> committed moves, live turn angles and colour resync.
 
+Durations are measured on the frame timestamps `ts` (seconds), so the behaviour does not
+depend on the frame rate: START_MS, SNAP_MS and NONE_HOLD_MS equal the former 2, 3 and 15
+frames at 30 fps (2 and 3 frames span 33 and 67 ms; 15 held noise frames span 500 ms), and
+starting or snapping always takes at least MIN_FRAMES frames.
+
 States
 - Idle: a candidate starts when an estimate names a face with |angle| >= START_DEG. A
   candidate only becomes a turn once it has been seen moving: some frame at an off-register
   angle (farther than SNAP_TOL from every k*90), or in-register frames at two different k.
   A layer seen only in register, at one k*90, is a static disagreement between the cube and
   the believed state (e.g. a missed move), not a turn: such frames also go to the colour
-  check below, which resyncs (or reports lost) after MISMATCH_FRAMES of them. After
-  START_FRAMES candidate frames on the same face, once it has been seen moving, we enter
-  Turning. None frames (no estimate, or
-  estimate.face None) neither advance nor reset a candidate for up to NONE_HOLD frames; a
+  check below, which resyncs (or reports lost) after MISMATCH_FRAMES of them. Once the
+  candidate frames on the same face span START_MS (and number MIN_FRAMES) and it has been
+  seen moving, we enter Turning. None frames (no estimate, or
+  estimate.face None) neither advance nor reset a candidate for up to NONE_HOLD_MS; a
   frame with |angle| < START_DEG resets it, one for another face restarts it on that face.
 - Turning on face X: every frame emits one `turn` event with the tracked angle.
   * Direction comes from the angle history, never from a single estimate: each new angle is
@@ -18,14 +23,15 @@ States
     -theta), an estimate within SNAP_TOL of a nonzero multiple of 90 also offers its mirror
     -a + 360k; the candidate closest to the previous tracked angle wins. So 0..70 -> -90 is
     tracked as +90, while 0..-70 -> -90 stays -90.
-  * Snap: SNAP_FRAMES consecutive frames within SNAP_TOL of the same k*90 commit
-    k mod 4 (1 -> X, 2 -> X2, 3 -> X'); k mod 4 == 0 cancels the turn (no move).
-  * None frames and estimates for another face are noise: counted, the tracked angle is
+  * Snap: consecutive frames within SNAP_TOL of the same k*90 spanning SNAP_MS (and at
+    least MIN_FRAMES of them) commit k mod 4 (1 -> X, 2 -> X2, 3 -> X'); k mod 4 == 0
+    cancels the turn (no move).
+  * None frames and estimates for another face are noise: the tracked angle is
     held. If the tracked angle is within SNAP_TOL of 0 such a frame counts as a frame at 0
     (the estimator reports nothing below its minimum angle), and an estimate for another
     face then aborts this turn and is processed as an Idle frame (it may start a new one).
-    After NONE_HOLD consecutive noise frames the next one ends the turn: commit if the
-    tracked angle is within SNAP_TOL of a nonzero k*90, else cancel.
+    A noise frame more than NONE_HOLD_MS after the last estimate for X ends the turn:
+    commit if the tracked angle is within SNAP_TOL of a nonzero k*90, else cancel.
   * Commit: apply the move to `facelets`, emit `move` then the Idle `turn` (None, 0).
   * Oscillation guard: a move that undoes the previous committed move within OSC_SECONDS,
     from a turn with fewer than OSC_PROGRESS frames at off-register angles (no real angle
@@ -53,12 +59,14 @@ from ..vision.turn import TurnEstimate
 from . import resync
 
 START_DEG = 15
-START_FRAMES = 2
+START_MS = 30           # candidate frames must span this long (2 frames at 30 fps)
 SNAP_TOL = 12
-SNAP_FRAMES = 3
+SNAP_MS = 60            # in-register frames must span this long (3 frames at 30 fps)
+MIN_FRAMES = 2          # frames needed to start or snap, whatever their spacing
 MISMATCH_MIN = 3
 MISMATCH_FRAMES = 5
-NONE_HOLD = 15          # noise frames tolerated while Turning (or by an Idle candidate)
+NONE_HOLD_MS = 520      # noise tolerated while Turning (or by an Idle candidate): 15 frames
+                        # at 30 fps are held (500 ms), the 16th (533 ms) is not
 OSC_SECONDS = 1.0       # an inverse move this soon after a move is checked for progress
 OSC_PROGRESS = 2        # off-register frames a turn needs for such a move to be real
 MISMATCH_MESSAGE = "state mismatch – rescan"
@@ -108,10 +116,12 @@ class MoveRecognizer:
     def _clear_candidate(self):
         self._face = None       # candidate / turning face
         self._count = 0         # candidate frames
+        self._t0 = 0.0          # ts of the first candidate frame
         self._angle = 0.0       # tracked (unwrapped) angle
-        self._noise = 0         # consecutive None / ignored frames
+        self._good_ts = 0.0     # ts of the last estimate for the candidate / turning face
         self._snap_k = None
         self._snap_n = 0
+        self._snap_t0 = 0.0     # ts of the first frame of the current in-register run
         self._progress = 0      # frames of this candidate / turn at off-register angles
         self._ks: set[int] = set()  # k of its in-register frames (k*90)
 
@@ -158,9 +168,11 @@ class MoveRecognizer:
         if d > SNAP_TOL:
             self._snap_k, self._snap_n = None, 0
             return False
-        self._snap_n = self._snap_n + 1 if k == self._snap_k else 1
-        self._snap_k = k
-        if self._snap_n >= SNAP_FRAMES:
+        if k == self._snap_k:
+            self._snap_n += 1
+        else:
+            self._snap_k, self._snap_n, self._snap_t0 = k, 1, ts
+        if self._snap_n >= MIN_FRAMES and ts - self._snap_t0 >= SNAP_MS / 1000:
             self._commit(k, ts, out)
             return True
         return False
@@ -190,14 +202,13 @@ class MoveRecognizer:
             if near_zero:
                 if self._snap(0.0, ts, out):
                     return
-            elif self._noise >= NONE_HOLD:
+            elif ts - self._good_ts > NONE_HOLD_MS / 1000:
                 k, d = _near_k(self._angle)
                 self._commit(k if d <= SNAP_TOL else 0, ts, out)
                 return
-            self._noise += 1
             out.append(events.turn(self._face, self._angle))
             return
-        self._noise = 0
+        self._good_ts = ts
         self._track(_unwrap(turn.angle, self._angle))
         if self._snap(self._angle, ts, out):
             return
@@ -205,17 +216,17 @@ class MoveRecognizer:
 
     def _step_idle(self, turn, observed, ts, out):
         if turn is None:
-            if self._count:
-                self._noise += 1
-                if self._noise > NONE_HOLD:
-                    self._clear_candidate()
+            if self._count and ts - self._good_ts > NONE_HOLD_MS / 1000:
+                self._clear_candidate()
         elif abs(turn.angle) >= START_DEG:
             if turn.face != self._face or not self._count:
                 self._clear_candidate()
             prev = self._angle if self._count else 0.0
-            self._face, self._count, self._noise = turn.face, self._count + 1, 0
+            if not self._count:
+                self._t0 = ts
+            self._face, self._count, self._good_ts = turn.face, self._count + 1, ts
             self._track(_unwrap(turn.angle, prev))
-            if self._count >= START_FRAMES and self._moving:
+            if self._count >= MIN_FRAMES and ts - self._t0 >= START_MS / 1000 and self._moving:
                 self._turning = True
                 self._mismatch_frames = 0
                 self._count = 0
