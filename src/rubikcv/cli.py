@@ -46,6 +46,10 @@ def build_parser() -> argparse.ArgumentParser:
     src.add_argument("--script", help='moves rendered synthetically from solved, e.g. "R U R\' U\'"')
     src.add_argument("--video", help="video file (starts in scan mode unless --facelets)")
     rep.add_argument("--facelets", help="known start state for --video")
+    rep.add_argument("--wait-client", action="store_true",
+                     help="start streaming only after the first client connects")
+    rep.add_argument("--loop", action="store_true",
+                     help="restart the clip when it ends (--script: reset to solved first)")
     server_args(rep)
 
     rec = sub.add_parser("record", help="record the camera to a video file")
@@ -103,8 +107,14 @@ def _intrinsics(size: tuple[int, int]) -> Intrinsics:
 
 # --- pipeline + server loop ---------------------------------------------------------------
 def serve_pipeline(pipeline: Pipeline, make_frames: Callable[[threading.Event], Iterator],
-                   initial: list[dict], host: str, port: int, show: bool) -> None:
-    """Run frames through the pipeline in a worker thread, broadcasting every event."""
+                   initial: list[dict], host: str, port: int, show: bool,
+                   wait_client: bool = False,
+                   restart: Callable[[], list[dict]] | None = None) -> None:
+    """Run frames through the pipeline in a worker thread, broadcasting every event.
+
+    wait_client: start only once the first client has connected. restart: when the frames
+    run out, emit restart() and play make_frames again (looping until stopped).
+    """
     async def main():
         loop = asyncio.get_running_loop()
         server = EventServer(host, port)
@@ -116,8 +126,8 @@ def serve_pipeline(pipeline: Pipeline, make_frames: Callable[[threading.Event], 
             for ev in evs:
                 asyncio.run_coroutine_threadsafe(server.broadcast(ev), loop)
 
-        def work():
-            emit(initial)
+        def play() -> bool:
+            """One pass over the frames; False if the user quit."""
             for frame, ts in make_frames(stop):
                 while not commands.empty():
                     cmd = commands.get()
@@ -127,16 +137,25 @@ def serve_pipeline(pipeline: Pipeline, make_frames: Callable[[threading.Event], 
                     cv2.imshow(WINDOW, draw_overlay(frame, pipeline.last_debug))
                     key = cv2.waitKey(1) & 0xFF
                     if key in (ord("q"), 27):
-                        break
+                        return False
                     if key == ord("s"):
                         emit(pipeline.start_scan())
                     elif key == ord("r"):
                         emit(pipeline.reset())
+            return True
+
+        def work():
+            emit(initial)
+            while play() and restart is not None and not stop.is_set():
+                emit(restart())
             if show:
                 cv2.destroyAllWindows()
 
         async with server:
             print(f"serving events on ws://{host}:{server.port}")
+            if wait_client:
+                print("waiting for a client to connect...")
+                await server.wait_for_client()
             try:
                 await asyncio.to_thread(work)
             finally:
@@ -169,17 +188,29 @@ def cmd_replay(a) -> None:
         moves = parse_moves(a.script)
         pipe = Pipeline(intr)
         initial = pipe.reset(SOLVED)
-        clip = script_clip(SOLVED, moves, intr.K, size, frames_per_move=12, drift_deg=20)
-        frames = ((fr.image, fr.ts) for fr in clip)
+
+        def frames():
+            clip = script_clip(SOLVED, moves, intr.K, size, frames_per_move=12, drift_deg=20)
+            return ((fr.image, fr.ts) for fr in clip)
+
+        def restart():
+            return pipe.reset(SOLVED)
     else:
         cap = cv2.VideoCapture(a.video)
         size = (int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)))
         cap.release()
         pipe = Pipeline(_intrinsics(size))
-        initial = pipe.reset(a.facelets) if a.facelets else pipe.start_scan()
-        frames = _video_frames(a.video)
-    serve_pipeline(pipe, lambda stop: _paced(frames, stop), initial, a.host, a.port,
-                   not a.no_debug)
+
+        def restart():
+            return pipe.reset(a.facelets) if a.facelets else pipe.start_scan()
+
+        def frames():
+            return _video_frames(a.video)
+
+        initial = restart()
+    serve_pipeline(pipe, lambda stop: _paced(frames(), stop), initial, a.host, a.port,
+                   not a.no_debug, wait_client=a.wait_client,
+                   restart=restart if a.loop else None)
 
 
 def cmd_calibrate(a) -> None:

@@ -7,6 +7,7 @@ async); anything else is ignored.
 """
 from __future__ import annotations
 
+import asyncio
 import inspect
 import json
 
@@ -27,6 +28,7 @@ class EventServer:
         self._clients: set = set()
         self._callback = None
         self._server = None
+        self._connected = asyncio.Event()   # set once the first client has connected
 
     def on_command(self, cb) -> None:
         self._callback = cb
@@ -48,6 +50,10 @@ class EventServer:
     async def __aexit__(self, *exc) -> None:
         await self.stop()
 
+    async def wait_for_client(self) -> None:
+        """Return once at least one client has connected (immediately if one already has)."""
+        await self._connected.wait()
+
     async def broadcast(self, ev: dict) -> None:
         if ev["type"] == "state":
             self.facelets, self._reason = ev["facelets"], ev["reason"]
@@ -60,6 +66,7 @@ class EventServer:
         broadcast([ws], json.dumps(events.hello()))
         broadcast([ws], json.dumps(events.state(self.facelets, self._reason)))
         self._clients.add(ws)
+        self._connected.set()
         try:
             async for msg in ws:
                 try:

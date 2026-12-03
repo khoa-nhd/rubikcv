@@ -1,0 +1,115 @@
+// Live link to the Python backend (spec "Giao thức sự kiện") plus the status overlay.
+// EventClient reconnects every second; routeEvent sends each event to the animator, the pose
+// smoother and the overlay; Overlay is a small DOM panel (index.html #overlay).
+import { cvPoseToThree } from './convert.js';
+
+export const RECONNECT_MS = 1000;
+export const MAX_MOVES_SHOWN = 10;
+
+export class EventClient {
+  /** onEvent(ev) for every parsed message; onConnection(bool) on connect/disconnect. */
+  constructor(url, { onEvent, onConnection }) {
+    this.url = url;
+    this.onEvent = onEvent;
+    this.onConnection = onConnection;
+    this.ws = null;
+    this.connected = false;
+  }
+
+  connect() {
+    const ws = new WebSocket(this.url);
+    this.ws = ws;
+    ws.onopen = () => {
+      this.connected = true;
+      this.onConnection(true);
+    };
+    ws.onmessage = (msg) => {
+      let ev;
+      try {
+        ev = JSON.parse(msg.data);
+      } catch {
+        return;
+      }
+      this.onEvent(ev);
+    };
+    ws.onclose = () => {
+      if (this.connected) this.onConnection(false);
+      this.connected = false;
+      setTimeout(() => this.connect(), RECONNECT_MS);
+    };
+    // errors are always followed by close, which schedules the retry
+    ws.onerror = () => {};
+  }
+
+  send(cmd) {
+    if (this.connected) this.ws.send(JSON.stringify({ cmd }));
+  }
+}
+
+/** Dispatch one backend event. targets: {animator, pose, overlay}. */
+export function routeEvent(ev, { animator, pose, overlay }) {
+  switch (ev.type) {
+    case 'state':
+      animator.setState(ev.facelets, ev.reason);
+      if (ev.reason === 'reset') overlay.clearMoves();
+      break;
+    case 'pose':
+      if (ev.tracking) pose.setTarget(cvPoseToThree(ev.q, ev.t).quaternion); // else hold the last pose
+      break;
+    case 'turn':
+      animator.setTarget(ev.face ?? null, ev.angle ?? 0);
+      break;
+    case 'move':
+      animator.commit(ev.move);
+      overlay.addMove(ev.move);
+      break;
+    case 'status':
+      overlay.setStatus(ev.mode, ev.message, ev.faces_done ?? []);
+      break;
+    default: // hello and unknown types
+      break;
+  }
+}
+
+export class Overlay {
+  /** root: the #overlay element; handlers: {onScan, onReset, onResetView}. */
+  constructor(root, { onScan, onReset, onResetView }) {
+    this.el = {
+      conn: root.querySelector('[data-conn]'),
+      mode: root.querySelector('[data-mode]'),
+      message: root.querySelector('[data-message]'),
+      faces: root.querySelector('[data-faces]'),
+      moves: root.querySelector('[data-moves]'),
+      scan: root.querySelector('[data-scan]'),
+    };
+    this.moves = [];
+    this.el.scan.addEventListener('click', onScan);
+    root.querySelector('[data-reset]').addEventListener('click', onReset);
+    root.querySelector('[data-reset-view]').addEventListener('click', onResetView);
+    this.setConnected(false);
+  }
+
+  setConnected(on) {
+    this.el.conn.textContent = on ? 'connected' : 'offline · demo (U R F D L B, Shift = prime)';
+    this.el.conn.dataset.state = on ? 'on' : 'off';
+    this.el.scan.disabled = !on;
+    if (!on) this.setStatus('demo', '', []);
+  }
+
+  setStatus(mode, message, facesDone) {
+    this.el.mode.textContent = mode;
+    this.el.mode.dataset.mode = mode;
+    this.el.message.textContent = message;
+    this.el.faces.textContent = mode === 'scan' ? `faces ${facesDone.length}/6 ${facesDone.join(' ')}` : '';
+  }
+
+  addMove(move) {
+    this.moves = [...this.moves, move].slice(-MAX_MOVES_SHOWN);
+    this.el.moves.textContent = this.moves.join(' ');
+  }
+
+  clearMoves() {
+    this.moves = [];
+    this.el.moves.textContent = '';
+  }
+}

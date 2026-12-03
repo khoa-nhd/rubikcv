@@ -31,3 +31,10 @@ def test_record():
     assert (a.command, a.out, a.camera) == ("record", "clip.mp4", 0)
     with pytest.raises(SystemExit):
         build_parser().parse_args(["record"])
+
+
+def test_replay_wait_client_and_loop():
+    a = build_parser().parse_args(["replay", "--script", "R"])
+    assert (a.wait_client, a.loop) == (False, False)
+    a = build_parser().parse_args(["replay", "--script", "R", "--wait-client", "--loop"])
+    assert (a.wait_client, a.loop) == (True, True)

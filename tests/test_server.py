@@ -62,3 +62,17 @@ def test_async_command_callback_is_awaited():
                     await asyncio.sleep(0.01)
         assert got == ["start_scan"]
     asyncio.run(main())
+
+
+def test_wait_for_client_returns_once_a_client_connects():
+    async def main():
+        async with EventServer(port=0) as srv:
+            waiter = asyncio.create_task(srv.wait_for_client())
+            await asyncio.sleep(0.05)
+            assert not waiter.done()
+            async with connect(f"ws://localhost:{srv.port}") as ws:
+                await _recv(ws)
+                await asyncio.wait_for(waiter, 2)
+            await asyncio.wait_for(srv.wait_for_client(), 2)  # already connected once: immediate
+
+    asyncio.run(main())
