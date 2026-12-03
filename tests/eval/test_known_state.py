@@ -1,0 +1,106 @@
+import json
+
+import cv2
+import numpy as np
+import pytest
+
+from rubikcv.cube.model import SOLVED, apply_moves
+from rubikcv.eval.known_state import KnownStateReport, evaluate_clips, format_gate, gate
+from rubikcv.sim.synth import default_K, look_at_pose
+from rubikcv.vision.perceive import Perception
+
+
+class Fake:
+    """Duck-types Perceiver.run: true seg/corners per decoded frame (matched by content)."""
+
+    def __init__(self, no_corners=False, pose_override=None, no_pose=False):
+        self.by_frame, self.no_corners, self.pose_override, self.no_pose = {}, no_corners, pose_override, no_pose
+
+    def add(self, img, fr, pose):
+        self.by_frame[hash(img.tobytes())] = (fr, pose)
+
+    def run(self, frame_bgr, box, K):
+        fr, pose = self.by_frame[hash(frame_bgr.tobytes())]
+        x0, y0, x1, y1 = box
+        k = 256 / (0.5 * ((x1 - x0) + (y1 - y0)))
+        M = np.array([[k, 0, -k * x0], [0, k, -k * y0]])
+        seg = cv2.warpAffine(fr.seg, M, (256, 256), flags=cv2.INTER_NEAREST)
+        prob = np.eye(8, dtype=np.float32)[seg.reshape(64, 4, 64, 4)[:, 0, :, 0]].transpose(2, 0, 1)
+        corners = np.where(fr.corner_visible[:, None], fr.corners2d, np.nan)
+        if self.no_corners:
+            corners = np.full((8, 2), np.nan)
+        out_pose = None if self.no_pose else (self.pose_override or pose)
+        return Perception(corners=corners, pose=out_pose, seg_prob=prob,
+                          crop_to_frame=np.array([[1 / k, 0, x0], [0, 1 / k, y0], [0, 0, 1.0]]),
+                          block=15, block_prob=1.0, angle=0.0, ms=2.0)
+
+
+@pytest.fixture(scope="module")
+def clip(tmp_path_factory):
+    pytest.importorskip("moderngl")
+    from rubikcv.sim.gl import GLRenderer, Scene
+    d = tmp_path_factory.mktemp("ks")
+    K = default_K(640, 480)
+    state = apply_moves(SOLVED, "R U F' L2 D B")
+    r = GLRenderer((640, 480))
+    frames = []
+    try:
+        vw = cv2.VideoWriter(str(d / "clip01.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), 10, (640, 480))
+        for i in range(4):
+            ang = i * 0.3
+            pose = look_at_pose((5 * np.cos(ang) + 1, 4 + 0.3 * i, 8 * np.cos(ang / 2)))
+            fr = r.render(state, pose, K, None, Scene(logo=False))
+            vw.write(fr.image)
+            frames.append((fr, pose))
+        vw.release()
+    finally:
+        r.release()
+    (d / "manifest.json").write_text(json.dumps([{"clip": "clip01.mp4", "state": state}]))
+    cap = cv2.VideoCapture(str(d / "clip01.mp4"))
+    decoded = []
+    while True:
+        ok, img = cap.read()
+        if not ok:
+            break
+        decoded.append(img)
+    cap.release()
+    assert len(decoded) == len(frames)
+    return d / "manifest.json", decoded, frames
+
+
+def _fake(clip, **kw):
+    _, decoded, frames = clip
+    f = Fake(**kw)
+    for img, (fr, pose) in zip(decoded, frames):
+        f.add(img, fr, pose)
+    return f
+
+
+def test_perfect_perceiver(clip, tmp_path):
+    rep = evaluate_clips(clip[0], _fake(clip), every=1, worst_dir=tmp_path / "w")
+    assert isinstance(rep, KnownStateReport)
+    assert rep.n_frames == 4 and rep.found_rate == 1 and rep.pose_rate == 1
+    assert rep.colour_acc == 1.0
+    off = rep.confusion - np.diag(np.diag(rep.confusion))
+    assert off.sum() == 0 and np.diag(rep.confusion).sum() > 50
+    assert rep.ms_p50 == 4.0 and rep.mean_visible_per_frame > 10
+    assert set(gate(rep)) == {"colour_strict_still", "ms_p95"} and "gate" in format_gate(gate(rep))
+    assert 0 < len(list((tmp_path / "w").glob("*.png"))) <= 10
+    assert "confusion" in str(rep)
+
+
+def test_no_corners_is_not_found(clip):
+    rep = evaluate_clips(clip[0], _fake(clip, no_corners=True), every=1)
+    assert rep.found_rate == 0 and rep.pose_rate == 0 and rep.n_frames == 4
+
+
+def test_wrong_pose_lowers_strict(clip):
+    wrong = look_at_pose((-6, 3, -7))
+    rep = evaluate_clips(clip[0], _fake(clip, pose_override=wrong), every=1)
+    assert rep.colour_acc_strict < 0.9
+
+
+def test_pose_failure_counts_as_wrong(clip):
+    rep = evaluate_clips(clip[0], _fake(clip, no_pose=True), every=1)
+    assert rep.found_rate == 1 and rep.pose_rate == 0
+    assert rep.colour_acc_strict == 0.0 or np.isnan(rep.colour_acc_strict)

@@ -88,6 +88,12 @@ def build_parser() -> argparse.ArgumentParser:
     ep.add_argument("--model", required=True, help="perception ONNX file")
     ep.add_argument("--worst", default=None, help="folder to save the 10 worst frames as images")
 
+    ek = sub.add_parser("eval-known", help="score the perception model on known-state clips (no labels)")
+    ek.add_argument("manifest", help="manifest.json written by `rubikcv collect`")
+    ek.add_argument("--model", required=True, help="perception ONNX file")
+    ek.add_argument("--every", type=int, default=5, help="evaluate every Nth frame")
+    ek.add_argument("--worst", default=None, help="folder to save the 10 worst frames as images")
+
     sd = sub.add_parser("synth-dataset", help="render a labelled synthetic training set (needs the render extra)")
     sd.add_argument("out")
     sd.add_argument("--n", type=int, default=100000)
@@ -437,6 +443,20 @@ def cmd_eval_perception(a) -> None:
     print(format_gate(gate(rep)))
 
 
+def cmd_eval_known(a) -> None:
+    from .eval.known_state import evaluate_clips, format_gate, gate
+    from .vision.perceive import Perceiver
+    if a.every < 1:
+        raise SystemExit("--every must be at least 1")
+    try:
+        rep = evaluate_clips(a.manifest, Perceiver(Path(a.model)), a.every,
+                             worst_dir=Path(a.worst) if a.worst else None)
+    except (FileNotFoundError, ValueError) as e:
+        raise SystemExit(str(e))
+    print(rep)
+    print(format_gate(gate(rep)))
+
+
 def cmd_synth_dataset(a) -> None:
     from .sim.dataset import write_dataset
     write_dataset(Path(a.out), a.n, a.seed, Path(a.backgrounds) if a.backgrounds else None,
@@ -447,7 +467,7 @@ def main(argv=None) -> None:
     a = build_parser().parse_args(argv)
     {"run": cmd_run, "calibrate": cmd_calibrate, "replay": cmd_replay,
      "record": cmd_record, "collect": cmd_collect, "eval": cmd_eval, "scramble": cmd_scramble,
-     "label": cmd_label, "eval-perception": cmd_eval_perception,
+     "label": cmd_label, "eval-perception": cmd_eval_perception, "eval-known": cmd_eval_known,
      "synth-dataset": cmd_synth_dataset}[a.command](a)
 
 

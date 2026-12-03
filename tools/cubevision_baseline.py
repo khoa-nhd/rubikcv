@@ -174,6 +174,58 @@ def evaluate(labels: dict, cv: Cubevision, root: Path | None = None, limit: int 
     return {"splits": acc, "gate": gate, "skipped": skipped}
 
 
+def evaluate_manifest(manifest: Path, cv: Cubevision, every: int = 5, limit: int | None = None) -> dict:
+    """Label-free: every Nth frame of each `rubikcv collect` clip against its known state.  Facelets scored =
+    those cubevision itself reports (face present >= 0.5, sticker not hidden); multi = >= 2 faces of them with
+    >= MIN_FACE_FACELETS.  Undetected frames are counted in skipped['not_detected'] (no facelet set exists)."""
+    from rubikcv.eval.perception import BLUR_LAPLACIAN_VAR
+    manifest = Path(manifest)
+    acc = {f"{b}/{g}": _new() for b in ("still", "blurred") for g in ("multi", "single")}
+    gate = {"n": 0, "ok": 0}
+    skipped = {"pose_failed": 0, "nothing_visible": 0, "not_detected": 0}
+    done = 0
+    for e in json.loads(manifest.read_text(encoding="utf-8")):
+        cap = cv2.VideoCapture(str(manifest.parent / e["clip"]))
+        if not cap.isOpened():
+            raise FileNotFoundError(f"cannot open video {manifest.parent / e['clip']}")
+        truth = np.array([FACES.index(c) for c in e["state"]])
+        i = -1
+        while limit is None or done < limit:
+            ok, img = cap.read()
+            if not ok:
+                break
+            i += 1
+            if i % every:
+                continue
+            done += 1
+            box = cv.detect(img)
+            if box is None:
+                skipped["not_detected"] += 1
+                continue
+            present, st = cv.read(cv.crop(img, box))
+            mask = (present[np.arange(54) // 9] >= 0.5) & (st[..., 6].reshape(54) <= 0.5)
+            if not mask.any():
+                skipped["nothing_visible"] += 1
+                continue
+            x, y, bw, bh = box[:4]
+            sub = img[max(int(y), 0):max(int(y + bh), 0), max(int(x), 0):max(int(x + bw), 0)]
+            blur = sub.size > 0 and float(cv2.Laplacian(cv2.cvtColor(sub, cv2.COLOR_BGR2GRAY),
+                                                        cv2.CV_64F).var()) < BLUR_LAPLACIAN_VAR
+            nfaces = sum(int(mask[9 * f:9 * f + 9].sum()) >= MIN_FACE_FACELETS for f in range(6))
+            a = acc[f"{'blurred' if blur else 'still'}/{'multi' if nfaces >= 2 else 'single'}"]
+            pred = predicted_colours(st)
+            hit = pred == truth
+            a["frames"] += 1
+            a["det"] += 1
+            a["n"] += int(mask.sum())
+            a["ok"] += int((hit & mask).sum())
+            a["ok_rot"] += best_rotation_hits(pred, truth, mask)
+            gate["n"] += int(mask.sum())
+            gate["ok"] += int((hit & mask).sum())
+        cap.release()
+    return {"splits": acc, "gate": gate, "skipped": skipped}
+
+
 def _pct(ok, n):
     return f"{100 * ok / n:.1f}%" if n else "n/a"
 
@@ -200,7 +252,8 @@ def report(res: dict) -> str:
     g, sk = res["gate"], res["skipped"]
     lines.append(f"abstain-aware (face present>=0.5 and sticker not hidden counts as answered; misses count wrong): "
                  f"{_pct(g['ok'], g['n'])}")
-    lines.append(f"skipped frames: pose failed={sk['pose_failed']}, nothing visible={sk['nothing_visible']}")
+    lines.append(f"skipped frames: pose failed={sk['pose_failed']}, nothing visible={sk['nothing_visible']}"
+                 + (f", not detected={sk['not_detected']}" if "not_detected" in sk else ""))
     lines.append("multi = >=2 faces visible (cells in cube order, 0.97); single = 1 face (rotation free, see "
                  "output.rs:16-19): read the multi rows as the baseline, best-of-4 as an upper bound for single")
     return "\n".join(lines)
@@ -208,11 +261,20 @@ def report(res: dict) -> str:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("labels", type=Path)
+    ap.add_argument("labels", type=Path, nargs="?", default=None)
+    ap.add_argument("--manifest", type=Path, default=None,
+                    help="label-free: manifest.json of `rubikcv collect` clips with known states")
+    ap.add_argument("--every", type=int, default=5, help="with --manifest: score every Nth frame")
     ap.add_argument("--weights", type=Path, required=True, help="folder with cube-detector.* and cube-reader.*")
     ap.add_argument("--fp16", action="store_true", help="use the fp16 weights (default fp32)")
     ap.add_argument("--limit", type=int, default=None, help="only the first N labelled frames")
     a = ap.parse_args(argv)
+    if a.manifest is not None:
+        res = evaluate_manifest(a.manifest, Cubevision(a.weights, a.fp16), max(1, a.every), a.limit)
+        print(report(res))
+        return 0
+    if a.labels is None:
+        ap.error("give labels.json or --manifest")
     labels = load_labels(a.labels)
     if not labels["frames"]:
         print("no labelled frames", file=sys.stderr)
