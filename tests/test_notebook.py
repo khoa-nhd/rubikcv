@@ -1,0 +1,66 @@
+import json
+import shutil
+import sys
+import zipfile
+from pathlib import Path
+
+import pytest
+
+NB = Path(__file__).resolve().parents[1] / "notebooks" / "kaggle_train_m1.ipynb"
+
+
+def _cells():
+    nb = json.loads(NB.read_text())
+    return ["".join(c["source"]) for c in nb["cells"] if c["cell_type"] == "code"]
+
+
+def _make_inputs(base: Path, unpacked: bool):
+    """A fake source tree (src/rubikcv/__init__.py, pyproject.toml) and a fake dataset."""
+    tree = base / "tree"
+    (tree / "src" / "rubikcv").mkdir(parents=True)
+    (tree / "src" / "rubikcv" / "__init__.py").write_text("MARK = 1\n")
+    (tree / "pyproject.toml").write_text("[project]\nname='x'\n")
+    data = base / "datatree"
+    (data / "synth-v1" / "shard0000").mkdir(parents=True)
+    (data / "synth-v1" / "shard0000" / "labels.jsonl").write_text("{}\n")
+    if unpacked:
+        shutil.copytree(tree, base / "in_src")
+        shutil.copytree(data, base / "in_data")
+        return base / "in_src", base / "in_data"
+    (base / "in").mkdir()
+    for t, name in ((tree, "src.zip"), (data, "data.zip")):
+        with zipfile.ZipFile(base / "in" / name, "w") as z:
+            for f in t.rglob("*"):
+                if f.is_file():
+                    z.write(f, f.relative_to(t))
+    return base / "in" / "src.zip", base / "in" / "data.zip"
+
+
+@pytest.mark.parametrize("mode", ["zip", "unpacked", "folder_holding_zip"])
+def test_notebook_setup_handles_zip_and_unpacked_inputs(tmp_path, mode):
+    src_in, data_in = _make_inputs(tmp_path, unpacked=(mode == "unpacked"))
+    if mode == "folder_holding_zip":
+        for z in (src_in, data_in):
+            (tmp_path / z.stem).mkdir()
+            shutil.move(z, tmp_path / z.stem / z.name)
+        src_in, data_in = tmp_path / "src", tmp_path / "data"
+    if mode == "unpacked":      # Kaggle's input mount is read-only: nothing may be written there
+        for d in (src_in, data_in):
+            for f in d.rglob("*"):
+                f.chmod(0o444) if f.is_file() else None
+    g = {}
+    cells = _cells()
+    exec(cells[0], g)
+    g.update(SRC_IN=str(src_in), DATA_IN=str(data_in), WORK=str(tmp_path / "work"), TEMP=str(tmp_path / "temp"),
+             PIP=False)
+    old_path = list(sys.path)
+    try:
+        exec(cells[1], g)
+        exec(cells[2], g)
+        assert Path(g["PKG_PARENT"], "rubikcv", "__init__.py").exists()
+        assert g["PKG_PARENT"] in sys.path and str(tmp_path / "work") in g["PKG_PARENT"]
+        assert (Path(g["DATA"]) / "shard0000" / "labels.jsonl").exists()
+        if mode == "unpacked":
+            assert g["DATA"].startswith(str(data_in))     # read in place
+    finally:
+        sys.path[:] = old_path
