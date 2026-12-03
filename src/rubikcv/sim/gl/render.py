@@ -56,7 +56,7 @@ class Scene:
     background: np.ndarray | None = None      # (H, W, 3) BGR
     hands: list[Capsule] = field(default_factory=list)
     blur_pose: Pose | None = None
-    blur_angle: float = 0.0
+    blur_angle: float | None = None      # None = hold the start angle
     blur_samples: int = 1
 
 
@@ -203,7 +203,7 @@ class GLRenderer:
             block, angle0 = turn if turn is not None else (None, 0.0)
             n = max(1, int(scene.blur_samples))
             p_end = scene.blur_pose if scene.blur_pose is not None else pose
-            a_end = scene.blur_angle if (turn is not None and n > 1) else angle0
+            a_end = angle0 if (turn is None or scene.blur_angle is None) else float(scene.blur_angle)
             bg = _background(scene, self.size)
             acc = np.zeros((h, w, 3), np.float32)
             mid = n // 2
@@ -218,7 +218,8 @@ class GLRenderer:
                 rgba = np.frombuffer(self._resolve_fbo.read(components=4), np.uint8).reshape(h, w, 4)
                 rgba = rgba[::-1].astype(np.float32)
                 alpha = rgba[..., 3:4] / 255.0
-                acc += rgba[..., 2::-1] * alpha + bg * (1 - alpha)   # RGB -> BGR, over background
+                # MSAA resolve of a (0,0,0,0) clear is already premultiplied by coverage
+                acc += rgba[..., 2::-1] + bg * (1 - alpha)           # RGB -> BGR, over background
                 if k == mid:
                     label_pose, label_R, label_moved = pk, turn_R, moved
                     self._draw(self._label_fbo, 1, cube_vao, hands)
