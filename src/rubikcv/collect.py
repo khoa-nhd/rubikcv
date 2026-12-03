@@ -150,7 +150,12 @@ class Session:
 
 # --- drawing ------------------------------------------------------------------------------
 def _put(img, text, org, scale=0.6, color=(255, 255, 255), th=1):
-    cv2.putText(img, text, org, cv2.FONT_HERSHEY_SIMPLEX, scale, (0, 0, 0), th + 2, cv2.LINE_AA)
+    """Text drawn once on a solid black box. A thicker dark copy underneath as an outline
+    renders offset with OpenCV 5's font engine and reads as a blurry double image."""
+    (tw, tht), base = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, scale, th)
+    x, y = org
+    pad = 4
+    cv2.rectangle(img, (x - pad, y - tht - pad), (x + tw + pad, y + base + pad), (0, 0, 0), -1)
     cv2.putText(img, text, org, cv2.FONT_HERSHEY_SIMPLEX, scale, color, th, cv2.LINE_AA)
 
 
