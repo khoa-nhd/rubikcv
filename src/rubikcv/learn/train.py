@@ -1,0 +1,114 @@
+"""Training loop: AdamW lr 1e-3, cosine schedule, AMP, per-epoch checkpoint and --resume."""
+from __future__ import annotations
+
+import argparse
+import math
+import time
+from pathlib import Path
+
+import torch
+from torch.utils.data import DataLoader, Subset
+
+from .data import SynthDataset, compute_loss
+from .export import export_onnx
+from .model import PerceptionNet
+
+
+def train_step(model, opt, batch, scaler=None, amp: bool = False) -> float:
+    model.train()
+    dev = next(model.parameters()).device
+    batch = {k: v.to(dev, non_blocking=True) for k, v in batch.items()}
+    opt.zero_grad(set_to_none=True)
+    with torch.autocast(device_type=dev.type, enabled=amp):
+        out = model(batch["image"])
+    loss, _ = compute_loss(out, batch)
+    if scaler is not None and scaler.is_enabled():
+        scaler.scale(loss).backward()
+        scaler.step(opt)
+        scaler.update()
+    else:
+        loss.backward()
+        opt.step()
+    return float(loss.detach())
+
+
+@torch.no_grad()
+def evaluate(model, loader, dev, amp: bool) -> float:
+    model.eval()
+    tot, n = 0.0, 0
+    for batch in loader:
+        batch = {k: v.to(dev, non_blocking=True) for k, v in batch.items()}
+        with torch.autocast(device_type=dev.type, enabled=amp):
+            out = model(batch["image"])
+        loss, _ = compute_loss(out, batch)
+        k = batch["image"].shape[0]
+        tot += float(loss) * k
+        n += k
+    return tot / max(n, 1)
+
+
+def main(argv: list[str] | None = None) -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--data", type=Path, required=True)
+    ap.add_argument("--out", type=Path, default=Path("/kaggle/working"))
+    ap.add_argument("--epochs", type=int, default=20)
+    ap.add_argument("--batch", type=int, default=128)
+    ap.add_argument("--lr", type=float, default=1e-3)
+    ap.add_argument("--workers", type=int, default=4)
+    ap.add_argument("--val-frac", type=float, default=0.02)
+    ap.add_argument("--limit", type=int, default=0, help="use only the first N samples (debug)")
+    ap.add_argument("--no-pretrained", action="store_true")
+    ap.add_argument("--resume", action="store_true", help="continue from OUT/last.pt if present")
+    a = ap.parse_args(argv)
+
+    dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    amp = dev.type == "cuda"
+    a.out.mkdir(parents=True, exist_ok=True)
+    ds = SynthDataset(a.data, augment=True)
+    idx = torch.randperm(len(ds), generator=torch.Generator().manual_seed(0)).tolist()
+    if a.limit:
+        idx = idx[:a.limit]
+    n_val = max(1, int(len(idx) * a.val_frac))
+    val_ds, train_ds = Subset(ds, idx[:n_val]), Subset(ds, idx[n_val:])
+    kw = dict(num_workers=a.workers, pin_memory=amp, persistent_workers=a.workers > 0)
+    tl = DataLoader(train_ds, batch_size=a.batch, shuffle=True, drop_last=True, **kw)
+    vl = DataLoader(val_ds, batch_size=a.batch, **kw)
+
+    model = PerceptionNet(pretrained=not a.no_pretrained).to(dev)
+    opt = torch.optim.AdamW(model.parameters(), lr=a.lr, weight_decay=1e-4)
+    total = max(1, a.epochs * len(tl))
+    sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: 0.5 * (1 + math.cos(math.pi * min(s, total) / total)))
+    scaler = torch.amp.GradScaler(enabled=amp)
+    epoch0, best = 0, float("inf")
+    last = a.out / "last.pt"
+    if a.resume and last.exists():
+        ck = torch.load(last, map_location=dev, weights_only=False)
+        model.load_state_dict(ck["model"])
+        opt.load_state_dict(ck["opt"])
+        sched.load_state_dict(ck["sched"])
+        scaler.load_state_dict(ck["scaler"])
+        epoch0, best = ck["epoch"] + 1, ck["best"]
+        print(f"resumed from epoch {ck['epoch']}", flush=True)
+
+    for ep in range(epoch0, a.epochs):
+        t0, run = time.time(), 0.0
+        for i, batch in enumerate(tl):
+            run += train_step(model, opt, batch, scaler, amp)
+            sched.step()
+            if (i + 1) % 50 == 0:
+                print(f"ep {ep} it {i + 1}/{len(tl)} loss {run / (i + 1):.4f}", flush=True)
+        val = evaluate(model, vl, dev, amp)
+        print(f"epoch {ep} train {run / max(len(tl), 1):.4f} val {val:.4f} ({time.time() - t0:.0f}s)", flush=True)
+        if val < best:
+            best = val
+            torch.save({"model": model.state_dict()}, a.out / "best.pt")
+        tmp = last.with_suffix(".tmp")
+        torch.save({"model": model.state_dict(), "opt": opt.state_dict(), "sched": sched.state_dict(),
+                    "scaler": scaler.state_dict(), "epoch": ep, "best": best}, tmp)
+        tmp.replace(last)
+    if (a.out / "best.pt").exists():
+        export_onnx(a.out / "best.pt", a.out / "perception-m1.onnx")
+
+
+if __name__ == "__main__":
+    main()
