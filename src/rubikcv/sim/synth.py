@@ -15,6 +15,17 @@ COLORS_BGR = {
 BODY_BGR = (20, 20, 20)
 BODY_HALF = 0.49
 VISIBLE_FRACTION = 0.3
+CENTRAL_SCALE = 0.6      # middle square sampled by later tasks
+CENTRAL_CLEAR = 1.0      # fraction of it that must show the sticker itself
+
+
+def _central_clear(ids: np.ndarray, quad: np.ndarray, ident: int) -> bool:
+    c = quad.mean(axis=0)
+    q = np.round(c + (quad - c) * CENTRAL_SCALE).astype(np.int32)
+    m = np.zeros(ids.shape, np.uint8)
+    cv2.fillConvexPoly(m, q, 1)
+    n = int(m.sum())
+    return n > 0 and (ids[m > 0] == ident).mean() >= CENTRAL_CLEAR
 
 
 @dataclass
@@ -145,7 +156,8 @@ def render_cube(facelets: str, pose: Pose, K: np.ndarray, size=(640, 480), turn=
     for i in range(54):
         if normals[i] @ (corners[i].mean(0) - cam_center) < 0:
             area = abs(cv2.contourArea(corners2d[i].astype(np.float32)))
-            visible[i] = area > 0 and counts[i] >= VISIBLE_FRACTION * area
+            if area > 0 and counts[i] >= VISIBLE_FRACTION * area:
+                visible[i] = _central_clear(ids, corners2d[i], i + 1)
 
     out = img.astype(np.float32) * np.asarray(light, np.float32)
     if noise_sigma > 0:

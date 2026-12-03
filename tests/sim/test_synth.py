@@ -92,3 +92,38 @@ def test_light_scales_channels():
     b = render_cube(SOLVED, pose, K, SIZE, noise_sigma=0, light=(0.5, 1.0, 1.0))
     u, v = a.corners2d[22].mean(axis=0).astype(int)
     assert abs(int(b.image[v, u, 0]) - a.image[v, u, 0] * 0.5) <= 1
+
+
+def test_turn_direction_hand_derived():
+    # U clockwise seen from above: back-left (U1) -> back-right (U3).
+    pose = look_at_pose((6, 5, 7))
+    a = render_cube(SOLVED, pose, K, SIZE)
+    b = render_cube(SOLVED, pose, K, SIZE, turn=("U", 90))
+    # Square rotates 90 deg clockwise: corner k lands on corner k+1 of the target sticker.
+    for src, dst in [(0, 2), (2, 8), (8, 6), (6, 0)]:  # TL->TR->BR->BL->TL
+        assert np.allclose(b.corners2d[src], np.roll(a.corners2d[dst], -1, axis=0), atol=1e-6)
+        assert np.allclose(b.corners2d[src].mean(0), a.corners2d[dst].mean(0), atol=1e-6)
+
+
+def test_turned_image_matches_ground_truth():
+    import random
+    rnd = random.Random(1)
+    fl = list(SOLVED)
+    rnd.shuffle(fl)
+    fl = "".join(fl)
+    poses = [(6, 5, 7), (-6, 5, 7), (7, 4, -6), (5, -5, 7), (0, 8, 6), (-7, 6, -5)]
+    turns = [("U", 45), ("R", 30), ("D", -60), ("L", 80), ("F", 50), ("B", -35), ("U", 20)]
+    checked = 0
+    for cp in poses:
+        pose = look_at_pose(cp)
+        for turn in turns:
+            fr = render_cube(fl, pose, K, SIZE, turn=turn, noise_sigma=0)
+            for i in np.flatnonzero(fr.visible):
+                q = fr.corners2d[i]
+                c = q.mean(0)
+                # sample centre and the inner square's corners
+                for pt in [c] + [c + (qq - c) * 0.5 for qq in q]:
+                    px = fr.image[int(round(pt[1])), int(round(pt[0]))].astype(int)
+                    assert np.abs(px - np.array(COLORS_BGR[fl[i]])).max() < 30, (cp, turn, i)
+                checked += 1
+    assert checked > 200
