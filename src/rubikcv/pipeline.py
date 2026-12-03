@@ -1,10 +1,12 @@
 """Per-frame pipeline: stickers -> colours -> pose -> turn angle -> moves, as protocol events.
 
 Modes
-- "scan": face grids feed a ScanSession; a `status` (mode scan) is emitted whenever the set
-  of captured faces changes. When the state is assembled the classifier is recalibrated from
-  the 6 centre stickers seen at capture time, tracking restarts from that state and
-  `state` (reason "scan") + `status` track are emitted.
+- "scan": face grids feed a ScanSession (capture by geometric stability, labels from the
+  scanned centre colours); a `status` (mode scan) is emitted whenever the set of captured
+  faces changes, a scan is invalid, or the session reports a message (a captured face that
+  changed). When the state is assembled the classifier is calibrated from the 6 scanned
+  centre colours, tracking restarts from that state and `state` (reason "scan") + `status`
+  track are emitted.
 - "track": track_pose from the previous raw pose; when it finds no body fit, the pose is
   re-acquired from full face grids (acquire_pose, then track_pose from it). If no grid
   agrees with the believed state, the believed state and its 1-2 move neighbours are ranked
@@ -28,7 +30,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 from . import events
-from .cube.geometry import FACES, layer_mask
+from .cube.geometry import layer_mask
 from .cube.model import SOLVED
 from .tracking import resync
 from .tracking.filters import PoseFilter
@@ -88,7 +90,6 @@ class Pipeline:
         self._start_tracking(self.facelets)
         self._scan = ScanSession()
         self._faces_done: list[str] = []
-        self._centre_bgr: dict[str, np.ndarray] = {}
         return [events.status("scan", "show each face to the camera", [])]
 
     def reset(self, facelets: str = SOLVED) -> list[dict]:
@@ -101,7 +102,7 @@ class Pipeline:
         labels = self._classify(stickers)
         self.last_debug = {"stickers": stickers, "labels": labels, "pose": None, "turn": None,
                            "intr": self.intr}
-        out = self._scan_step(stickers, labels) if self._scan is not None \
+        out = self._scan_step(stickers) if self._scan is not None \
             else self._track_step(stickers, labels, ts)
         self.last_debug["mode"] = self.mode
         self.last_debug["faces_done"] = list(self._faces_done) if self._scan is not None else []
@@ -112,27 +113,18 @@ class Pipeline:
             return []
         return [str(c) for c in self.classifier.classify(np.array([s.bgr for s in stickers]))[0]]
 
-    def _scan_step(self, stickers, labels) -> list[dict]:
-        grids = find_face_grids(stickers)
-        grid_labels = _grid_labels(grids, stickers, labels)
-        centres: dict[str, np.ndarray] = {}
-        for g, lab in zip(grids, grid_labels):
-            if lab[4] in FACES:
-                centres.setdefault(lab[4], np.asarray(g.stickers[4].bgr, float))
-        prog = self._scan.feed(grids, grid_labels)
-        if prog.errors:
-            self._centre_bgr.clear()
-        for f in prog.faces_done:
-            if f not in self._centre_bgr:
-                self._centre_bgr[f] = centres[f]
+    def _scan_step(self, stickers) -> list[dict]:
+        prog = self._scan.feed(find_face_grids(stickers))
         out = []
-        if prog.errors or prog.faces_done != self._faces_done:
+        if prog.errors or prog.message or prog.faces_done != self._faces_done:
             self._faces_done = list(prog.faces_done)
-            msg = (f"invalid scan ({', '.join(prog.errors)}), show the faces again"
-                   if prog.errors else f"{len(self._faces_done)}/6 faces captured")
+            if prog.errors:
+                msg = f"invalid scan ({', '.join(prog.errors)}), show the faces again"
+            else:
+                msg = prog.message or f"{len(self._faces_done)}/6 faces captured"
             out.append(events.status("scan", msg, self._faces_done))
         if prog.done:
-            self.classifier.calibrate({f: tuple(c) for f, c in self._centre_bgr.items()})
+            self.classifier.calibrate(prog.centres_bgr)
             self._start_tracking(prog.facelets)
             out += [events.state(prog.facelets, "scan"), events.status("track", "scan complete")]
         return out

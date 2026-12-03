@@ -35,6 +35,10 @@ class ColorClassifier:
         d[..., 0] *= L_WEIGHT
         return np.sqrt((d ** 2).sum(axis=2))
 
+    def distances(self, bgr: np.ndarray) -> np.ndarray:
+        """(N, 6) Lab distances (L weighted) of BGR colours to the 6 class centres."""
+        return self._dist(bgr_to_lab(bgr))
+
     def classify(self, bgr: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         lab = bgr_to_lab(bgr)
         if len(lab) == 0:

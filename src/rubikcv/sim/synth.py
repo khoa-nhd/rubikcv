@@ -94,7 +94,9 @@ def _project(pose: Pose, K: np.ndarray, pts: np.ndarray) -> np.ndarray:
 
 def render_cube(facelets: str, pose: Pose, K: np.ndarray, size=(640, 480), turn=None,
                 light=(1.0, 1.0, 1.0), noise_sigma: float = 2.0, occluders: int = 0,
-                seed: int = 0) -> SynthFrame:
+                seed: int = 0, palette: dict[str, tuple] | None = None) -> SynthFrame:
+    """palette: sticker BGR per face letter (default COLORS_BGR)."""
+    palette = COLORS_BGR if palette is None else palette
     w, h = size
     rng = np.random.default_rng(seed)
     corners = sticker_corners()
@@ -141,7 +143,7 @@ def render_cube(facelets: str, pose: Pose, K: np.ndarray, size=(640, 480), turn=
         if i < 0:
             fill(q, BODY_BGR, 0)
         else:
-            fill(q, COLORS_BGR[facelets[i]], i + 1)
+            fill(q, palette[facelets[i]], i + 1)
 
     for _ in range(occluders):
         center = (int(rng.integers(0, w)), int(rng.integers(0, h)))

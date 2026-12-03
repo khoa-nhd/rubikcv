@@ -74,6 +74,53 @@ def test_scan_six_faces_then_track():
     assert _of(evs, "status")[-1]["mode"] == "track"
 
 
+def _scan(pipe, truth, views, frames=12, **render):
+    evs, ts = [], 0.0
+    for cam, up in views:
+        img = render_cube(truth, look_at_pose(cam, up), K, SIZE, **render).image
+        for _ in range(frames):
+            evs += pipe.process(img, ts)
+            ts += 1 / 30
+    return evs
+
+
+def test_scan_under_warm_dim_light_with_reddish_orange():
+    """Labels come from the scanned centres, not the synthetic palette: a dim orange that the
+    default classifier calls red still scans (final review I1)."""
+    truth = scramble(5)
+    palette = {"U": (245, 245, 245), "R": (40, 30, 200), "F": (60, 170, 20),
+               "D": (30, 220, 240), "L": (30, 70, 170), "B": (170, 70, 10)}
+    light = (0.55, 0.7, 1.0)
+    orange = np.clip(np.array(palette["L"]) * light, 0, 255)
+    assert pipe_label(orange) == "R"          # the default palette gets it wrong
+    pipe = Pipeline(INTR)
+    evs = pipe.start_scan()
+    evs += _scan(pipe, truth, _face_views(), palette=palette, light=light)
+    assert _of(evs, "state") == [{"type": "state", "facelets": truth, "reason": "scan"}]
+    assert pipe.mode == "track" and pipe.facelets == truth
+    # the classifier now knows the scanned colours
+    assert pipe_label(orange, pipe) == "L"
+
+
+def pipe_label(bgr, pipe=None):
+    clf = pipe.classifier if pipe is not None else Pipeline(INTR).classifier
+    return str(clf.classify(np.array([bgr]))[0][0])
+
+
+def test_scan_same_face_changed_is_reported():
+    """A face shown again with a different pattern (layer turned mid-scan) is reported, not
+    silently ignored."""
+    truth = scramble(3)
+    pipe = Pipeline(INTR)
+    pipe.start_scan()
+    views = _face_views()
+    evs = _scan(pipe, truth, views[:2])
+    evs += _scan(pipe, apply_moves(truth, "U"), views[2:3] + views[1:2])   # R shown changed
+    msgs = [e["message"] for e in _of(evs, "status")]
+    assert any("changed" in m for m in msgs)
+    assert _of(evs, "state") == []
+
+
 def test_reset_and_lost_after_failed_frames():
     pipe = Pipeline(INTR)
     evs = pipe.reset(SOLVED)
