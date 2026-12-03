@@ -176,3 +176,24 @@ def test_record_window_close_releases_writer_and_prints_summary(tmp_path, monkey
     assert writer.released and writer.written == 1
     assert out.exists()
     assert capsys.readouterr().out.startswith(f"saved {out}: 1 frames, 0.1 s, 0.00 MB")
+
+
+def test_record_uses_30_fps_when_the_camera_reports_none(tmp_path, monkeypatch, capsys):
+    # DirectShow webcams report CAP_PROP_FPS = -1; VideoWriter refuses fps <= 0
+    import numpy as np
+
+    class _NoFpsCap(_FakeCap):
+        def get(self, prop):
+            return -1.0
+
+    seen = []
+
+    class _FpsWriter(_FakeWriter):
+        def __init__(self, path, fourcc, fps, size):
+            seen.append(fps)
+            super().__init__(path, fourcc, fps, size)
+
+    cli, _ = _patch_record(monkeypatch, _NoFpsCap([np.zeros((48, 64, 3), np.uint8)]), (0,))
+    monkeypatch.setattr(cli.cv2, "VideoWriter", _FpsWriter)
+    cli.main(["record", "--out", str(tmp_path / "clip.mp4")])
+    assert seen == [30.0]

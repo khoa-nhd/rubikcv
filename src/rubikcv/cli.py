@@ -105,11 +105,16 @@ def _paced(frames, stop: threading.Event):
         yield frame, ts
 
 
+def _sane_fps(fps: float) -> float:
+    """Capture fps, or 30 when the backend reports none (DirectShow webcams give -1)."""
+    return float(fps) if 1.0 <= fps <= 240.0 else 30.0
+
+
 def _video_frames(path: str):
     cap = cv2.VideoCapture(path)
     if not cap.isOpened():
         raise SystemExit(f"cannot open video {path}")
-    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+    fps = _sane_fps(cap.get(cv2.CAP_PROP_FPS))
     i = 0
     try:
         while True:
@@ -322,7 +327,7 @@ def cmd_record(a) -> None:
     fps = 30.0
     try:
         frame = _first_frame(cap, a.camera)
-        fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+        fps = _sane_fps(cap.get(cv2.CAP_PROP_FPS))
         writer = cv2.VideoWriter(a.out, cv2.VideoWriter_fourcc(*"mp4v"), fps,
                                  (frame.shape[1], frame.shape[0]))
         if not writer.isOpened():
