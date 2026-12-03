@@ -1,0 +1,116 @@
+import cv2
+import numpy as np
+
+from rubikcv.cube.geometry import layer_mask
+from rubikcv.sim.synth import Pose, look_at_pose, render_cube
+from rubikcv.vision.camera import Intrinsics
+from rubikcv.vision.colors import ColorClassifier
+from rubikcv.vision.faces import find_face_grids
+from rubikcv.vision.pose import PoseResult, acquire_pose, track_pose
+from rubikcv.vision.stickers import detect_stickers
+
+from .synthcase import K, SIZE, match, scramble
+
+CAM = (5, 4, 8)
+INTR = Intrinsics(K=K, dist=np.zeros(5), size=SIZE)
+CLF = ColorClassifier()
+
+
+def _rot_err(est: Pose, true: Pose) -> float:
+    return float(np.degrees(np.linalg.norm(cv2.Rodrigues(est.R @ true.R.T)[0])))
+
+
+def _trans_err(est: Pose, true: Pose) -> float:
+    return float(np.linalg.norm(est.t - true.t) / np.linalg.norm(true.t))
+
+
+def _labels(stickers) -> list[str]:
+    if not stickers:
+        return []
+    return list(CLF.classify(np.array([s.bgr for s in stickers]))[0])
+
+
+def _offset(pose: Pose, deg: float, axis) -> Pose:
+    a = np.asarray(axis, float)
+    dR = cv2.Rodrigues(np.radians(deg) * a / np.linalg.norm(a))[0]
+    return Pose(R=dR @ pose.R, t=pose.t.copy())  # rotate the cube about its own centre
+
+
+def _frame(seed=2, turn=None, occluders=0, render_seed=0):
+    fl = scramble(seed)
+    true = look_at_pose(CAM)
+    fr = render_cube(fl, true, K, SIZE, turn=turn, occluders=occluders, seed=render_seed)
+    return fl, true, fr
+
+
+def test_acquire_pose_from_grids():
+    fl, true, fr = _frame()
+    grids = find_face_grids(detect_stickers(fr.image))
+    assert grids
+    labels = ["".join(_labels(g.stickers)) for g in grids]
+    out = acquire_pose(grids, labels, fl, INTR)
+    assert out is not None
+    pose, mapping = out
+    assert _rot_err(pose, true) < 2.0
+    assert _trans_err(pose, true) < 0.03
+    flat = [s for g in grids for s in g.stickers]
+    truth = match(fr, flat, tol=5.0)
+    assert mapping
+    for k, i in mapping.items():
+        assert truth[k] == i
+
+
+def test_acquire_pose_rejects_unknown_colours():
+    fl, _, fr = _frame()
+    grids = find_face_grids(detect_stickers(fr.image))
+    assert acquire_pose(grids, ["UUUURUUUU"] * len(grids), "R" * 54, INTR) is None
+    assert acquire_pose([], [], fl, INTR) is None
+
+
+def _track(fr, fl, prev):
+    st = detect_stickers(fr.image)
+    return st, track_pose(st, _labels(st), prev, fl, INTR)
+
+
+def test_track_pose_converges_from_8_degrees():
+    fl, true, fr = _frame()
+    for axis in ((1, 0, 0), (0, 1, 0), (0, 0, 1), (1, -1, 1)):
+        st, res = _track(fr, fl, _offset(true, 8.0, axis))
+        assert isinstance(res, PoseResult)
+        assert _rot_err(res.pose, true) < 2.0
+        assert _trans_err(res.pose, true) < 0.03
+        assert len(res.inliers) >= 20
+        truth = match(fr, st, tol=5.0)
+        assert all(truth[k] == i for k, i in res.inliers.items())
+        assert res.reproj_err < 3.0
+        assert set(res.inliers).isdisjoint(res.outliers)
+        assert set(res.inliers) | set(res.outliers) == set(range(len(st)))
+
+
+def test_track_pose_with_turned_layer_keeps_body_and_rejects_layer():
+    fl, true, fr = _frame(turn=("R", 30))
+    st, res = _track(fr, fl, _offset(true, 3.0, (0, 1, 0)))
+    assert res is not None
+    assert _rot_err(res.pose, true) < 2.0
+    truth = match(fr, st, tol=10.0)
+    in_r = layer_mask("R")
+    r_dets = [k for k, i in enumerate(truth) if i is not None and in_r[i]]
+    assert r_dets  # the turned layer is visible
+    assert all(k in res.outliers for k in r_dets)
+    assert all(truth[k] == i and not in_r[i] for k, i in res.inliers.items())
+
+
+def test_track_pose_none_without_stickers():
+    fl, true, _ = _frame()
+    assert track_pose([], [], true, fl, INTR) is None
+
+
+def test_track_pose_with_occluders_over_20_seeds():
+    good = 0
+    for seed in range(20):
+        fl, true, fr = _frame(seed=seed, occluders=2, render_seed=seed)
+        rng = np.random.default_rng(seed)
+        _, res = _track(fr, fl, _offset(true, 8.0, rng.normal(size=3)))
+        if res is not None and _rot_err(res.pose, true) < 3.0:
+            good += 1
+    assert good >= 18
