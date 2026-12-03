@@ -72,6 +72,9 @@ def main(argv: list[str] | None = None) -> None:
     val_ds, train_ds = Subset(ds, idx[:n_val]), Subset(ds, idx[n_val:])
     kw = dict(num_workers=a.workers, pin_memory=amp, persistent_workers=a.workers > 0)
     tl = DataLoader(train_ds, batch_size=a.batch, shuffle=True, drop_last=True, **kw)
+    if len(tl) == 0:
+        raise ValueError(f"train subset has {len(train_ds)} samples, fewer than batch {a.batch}; "
+                         "lower --batch or provide more data")
     vl = DataLoader(val_ds, batch_size=a.batch, **kw)
 
     model = PerceptionNet(pretrained=not a.no_pretrained).to(dev)
@@ -107,7 +110,10 @@ def main(argv: list[str] | None = None) -> None:
                     "scaler": scaler.state_dict(), "epoch": ep, "best": best}, tmp)
         tmp.replace(last)
     if (a.out / "best.pt").exists():
-        export_onnx(a.out / "best.pt", a.out / "perception-m1.onnx")
+        try:
+            export_onnx(a.out / "best.pt", a.out / "perception-m1.onnx")
+        except Exception as e:      # never lose a finished run to the export; checkpoints stay
+            print(f"WARNING: ONNX export failed ({e!r}); export later from best.pt", flush=True)
 
 
 if __name__ == "__main__":

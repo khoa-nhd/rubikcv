@@ -86,3 +86,35 @@ def test_onnx_matches_torch(tmp_path):
     outs = dict(zip([o.name for o in sess.get_outputs()], sess.run(None, {"image": x.numpy()})))
     for k in ("seg", "heat", "block", "angle", "vis"):
         assert np.abs(outs[k] - ref[k].numpy()).max() < 1e-3, k
+
+
+def test_train_main_smoke_and_resume(tmp_path, capsys):
+    from rubikcv.learn.train import main
+    data = _tiny_set(tmp_path)
+    out = tmp_path / "out"
+    base = ["--data", str(data), "--out", str(out), "--batch", "4", "--workers", "0",
+            "--no-pretrained", "--val-frac", "0.25"]
+    main(base + ["--epochs", "1"])
+    assert (out / "last.pt").exists() and (out / "best.pt").exists()
+    assert (out / "perception-m1.onnx").exists()
+    assert torch.load(out / "last.pt", weights_only=False)["epoch"] == 0
+    main(base + ["--epochs", "2", "--resume"])
+    assert "resumed from epoch 0" in capsys.readouterr().out
+    assert torch.load(out / "last.pt", weights_only=False)["epoch"] == 1
+
+
+def test_train_main_rejects_too_small_a_train_set(tmp_path):
+    from rubikcv.learn.train import main
+    with pytest.raises(ValueError, match="fewer than batch"):
+        main(["--data", str(_tiny_set(tmp_path)), "--out", str(tmp_path / "o"), "--batch", "64",
+              "--workers", "0", "--no-pretrained", "--epochs", "1"])
+
+
+def test_onnx_export_failure_does_not_crash_training(tmp_path, monkeypatch, capsys):
+    import rubikcv.learn.train as tr
+    def boom(*a, **k):
+        raise ImportError("no onnx")
+    monkeypatch.setattr(tr, "export_onnx", boom)
+    tr.main(["--data", str(_tiny_set(tmp_path)), "--out", str(tmp_path / "o"), "--batch", "4",
+             "--workers", "0", "--no-pretrained", "--epochs", "1", "--val-frac", "0.25"])
+    assert (tmp_path / "o" / "last.pt").exists() and "WARNING" in capsys.readouterr().out
