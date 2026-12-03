@@ -1,0 +1,64 @@
+import asyncio
+import json
+
+from websockets.asyncio.client import connect
+
+from rubikcv import events
+from rubikcv.cube.model import SOLVED, apply_moves
+from rubikcv.server import EventServer
+
+
+async def _recv(ws):
+    return json.loads(await asyncio.wait_for(ws.recv(), 2))
+
+
+def test_client_gets_hello_state_events_and_commands():
+    async def main():
+        got = []
+        srv = EventServer(port=0)
+        srv.on_command(got.append)
+        async with srv:
+            url = f"ws://localhost:{srv.port}"
+            async with connect(url) as ws:
+                assert await _recv(ws) == events.hello()
+                assert await _recv(ws) == events.state(SOLVED, "reset")
+                await srv.broadcast(events.move("R", 1.0))
+                assert await _recv(ws) == events.move("R", 1.0)
+                await ws.send(json.dumps({"cmd": "reset"}))
+                await ws.send("not json")
+                await ws.send(json.dumps({"cmd": "bogus"}))
+                await ws.send(json.dumps({"cmd": "start_scan"}))
+                for _ in range(100):
+                    if len(got) == 2:
+                        break
+                    await asyncio.sleep(0.01)
+            assert got == ["reset", "start_scan"]
+            # a late client gets the state as updated by the events broadcast so far
+            async with connect(url) as ws2:
+                await _recv(ws2)
+                assert (await _recv(ws2))["facelets"] == apply_moves(SOLVED, "R")
+                await srv.broadcast(events.state(SOLVED, "scan"))
+                assert await _recv(ws2) == events.state(SOLVED, "scan")
+    asyncio.run(main())
+
+
+def test_async_command_callback_is_awaited():
+    async def main():
+        got = []
+
+        async def cb(cmd):
+            got.append(cmd)
+
+        srv = EventServer(port=0)
+        srv.on_command(cb)
+        async with srv:
+            async with connect(f"ws://localhost:{srv.port}") as ws:
+                await _recv(ws)
+                await _recv(ws)
+                await ws.send(json.dumps({"cmd": "start_scan"}))
+                for _ in range(100):
+                    if got:
+                        break
+                    await asyncio.sleep(0.01)
+        assert got == ["start_scan"]
+    asyncio.run(main())

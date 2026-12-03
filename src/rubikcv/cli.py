@@ -1,0 +1,248 @@
+"""`rubikcv` command line: run | calibrate | replay | record."""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import queue
+import threading
+import time
+from collections.abc import Callable, Iterator
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from .cube.model import SOLVED, parse_moves
+from .debug_overlay import draw_overlay
+from .pipeline import Pipeline
+from .server import EventServer
+from .sim.synth import default_K
+from .vision.camera import Intrinsics, load_intrinsics, open_camera, save_intrinsics
+
+CAMERA_JSON = "config/camera.json"
+WINDOW = "rubikcv"
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="rubikcv", description="Rubik's cube tracking over WebSocket")
+    sub = p.add_subparsers(dest="command", required=True)
+
+    def server_args(sp):
+        sp.add_argument("--host", default="localhost")
+        sp.add_argument("--port", type=int, default=8765)
+        sp.add_argument("--no-debug", action="store_true", help="no overlay window")
+
+    run = sub.add_parser("run", help="camera -> pipeline -> WebSocket server")
+    run.add_argument("--camera", type=int, default=0)
+    server_args(run)
+
+    cal = sub.add_parser("calibrate", help="chessboard calibration (Space: capture, Enter: solve)")
+    cal.add_argument("--camera", type=int, default=0)
+    cal.add_argument("--pattern", default="9x6", help="inner corners, cols x rows")
+    cal.add_argument("--out", default=CAMERA_JSON)
+
+    rep = sub.add_parser("replay", help="synthetic script or video file -> pipeline -> server")
+    src = rep.add_mutually_exclusive_group(required=True)
+    src.add_argument("--script", help='moves rendered synthetically from solved, e.g. "R U R\' U\'"')
+    src.add_argument("--video", help="video file (starts in scan mode unless --facelets)")
+    rep.add_argument("--facelets", help="known start state for --video")
+    server_args(rep)
+
+    rec = sub.add_parser("record", help="record the camera to a video file")
+    rec.add_argument("--out", required=True)
+    rec.add_argument("--camera", type=int, default=0)
+    return p
+
+
+# --- frame sources: yield (frame_bgr, ts) -----------------------------------------------
+def _camera_frames(cap, stop: threading.Event) -> Iterator[tuple[np.ndarray, float]]:
+    t0 = time.perf_counter()
+    while not stop.is_set():
+        ok, frame = cap.read()
+        if not ok:
+            break
+        yield frame, time.perf_counter() - t0
+
+
+def _paced(frames, stop: threading.Event):
+    """Real-time pacing of (frame, ts) pairs whose ts starts at 0."""
+    t0 = time.perf_counter()
+    for frame, ts in frames:
+        if stop.is_set():
+            return
+        delay = t0 + ts - time.perf_counter()
+        if delay > 0:
+            time.sleep(delay)
+        yield frame, ts
+
+
+def _video_frames(path: str):
+    cap = cv2.VideoCapture(path)
+    if not cap.isOpened():
+        raise SystemExit(f"cannot open video {path}")
+    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+    i = 0
+    try:
+        while True:
+            ok, frame = cap.read()
+            if not ok:
+                return
+            yield frame, i / fps
+            i += 1
+    finally:
+        cap.release()
+
+
+def _intrinsics(size: tuple[int, int]) -> Intrinsics:
+    intr = load_intrinsics(CAMERA_JSON)
+    if intr is not None and tuple(intr.size) == tuple(size):
+        return intr
+    print(f"no calibration for {size[0]}x{size[1]} in {CAMERA_JSON}; using a default camera")
+    return Intrinsics(K=default_K(*size), dist=np.zeros(5), size=size)
+
+
+# --- pipeline + server loop ---------------------------------------------------------------
+def serve_pipeline(pipeline: Pipeline, make_frames: Callable[[threading.Event], Iterator],
+                   initial: list[dict], host: str, port: int, show: bool) -> None:
+    """Run frames through the pipeline in a worker thread, broadcasting every event."""
+    async def main():
+        loop = asyncio.get_running_loop()
+        server = EventServer(host, port)
+        commands: queue.SimpleQueue[str] = queue.SimpleQueue()
+        server.on_command(commands.put)
+        stop = threading.Event()
+
+        def emit(evs):
+            for ev in evs:
+                asyncio.run_coroutine_threadsafe(server.broadcast(ev), loop)
+
+        def work():
+            emit(initial)
+            for frame, ts in make_frames(stop):
+                while not commands.empty():
+                    cmd = commands.get()
+                    emit(pipeline.start_scan() if cmd == "start_scan" else pipeline.reset())
+                emit(pipeline.process(frame, ts))
+                if show:
+                    cv2.imshow(WINDOW, draw_overlay(frame, pipeline.last_debug))
+                    key = cv2.waitKey(1) & 0xFF
+                    if key in (ord("q"), 27):
+                        break
+                    if key == ord("s"):
+                        emit(pipeline.start_scan())
+                    elif key == ord("r"):
+                        emit(pipeline.reset())
+            if show:
+                cv2.destroyAllWindows()
+
+        async with server:
+            print(f"serving events on ws://{host}:{server.port}")
+            try:
+                await asyncio.to_thread(work)
+            finally:
+                stop.set()
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        pass
+
+
+def cmd_run(a) -> None:
+    cap = open_camera(a.camera)
+    ok, frame = cap.read()
+    if not ok:
+        raise SystemExit(f"cannot read camera {a.camera}")
+    size = (frame.shape[1], frame.shape[0])
+    pipe = Pipeline(_intrinsics(size))
+    try:
+        serve_pipeline(pipe, lambda stop: _camera_frames(cap, stop), pipe.start_scan(),
+                       a.host, a.port, not a.no_debug)
+    finally:
+        cap.release()
+
+
+def cmd_replay(a) -> None:
+    if a.script is not None:
+        from .sim.script import script_clip
+        size = (640, 480)
+        intr = Intrinsics(K=default_K(*size), dist=np.zeros(5), size=size)
+        moves = parse_moves(a.script)
+        pipe = Pipeline(intr)
+        initial = pipe.reset(SOLVED)
+        clip = script_clip(SOLVED, moves, intr.K, size, frames_per_move=12, drift_deg=20)
+        frames = ((fr.image, fr.ts) for fr in clip)
+    else:
+        cap = cv2.VideoCapture(a.video)
+        size = (int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)))
+        cap.release()
+        pipe = Pipeline(_intrinsics(size))
+        initial = pipe.reset(a.facelets) if a.facelets else pipe.start_scan()
+        frames = _video_frames(a.video)
+    serve_pipeline(pipe, lambda stop: _paced(frames, stop), initial, a.host, a.port,
+                   not a.no_debug)
+
+
+def cmd_calibrate(a) -> None:
+    from .vision.calibrate import calibrate_from_images
+    cols, rows = (int(v) for v in a.pattern.lower().split("x"))
+    cap = open_camera(a.camera)
+    shots = []
+    try:
+        while True:
+            ok, frame = cap.read()
+            if not ok:
+                raise SystemExit(f"cannot read camera {a.camera}")
+            view = frame.copy()
+            found, corners = cv2.findChessboardCorners(
+                cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), (cols, rows), flags=cv2.CALIB_CB_FAST_CHECK)
+            cv2.drawChessboardCorners(view, (cols, rows), corners, found)
+            cv2.putText(view, f"{len(shots)} shots - Space: capture, Enter: solve, Esc: quit",
+                        (10, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2)
+            cv2.imshow(WINDOW, view)
+            key = cv2.waitKey(1) & 0xFF
+            if key == 32 and found:
+                shots.append(frame)
+            elif key in (13, 10) and len(shots) >= 3:
+                break
+            elif key == 27:
+                return
+    finally:
+        cap.release()
+        cv2.destroyAllWindows()
+    intr = calibrate_from_images(shots, (cols, rows))
+    Path(a.out).parent.mkdir(parents=True, exist_ok=True)
+    save_intrinsics(a.out, intr)
+    print(f"wrote {a.out} ({len(shots)} images, {intr.size[0]}x{intr.size[1]})")
+
+
+def cmd_record(a) -> None:
+    cap = open_camera(a.camera)
+    writer = None
+    try:
+        while True:
+            ok, frame = cap.read()
+            if not ok:
+                break
+            if writer is None:
+                fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+                writer = cv2.VideoWriter(a.out, cv2.VideoWriter_fourcc(*"mp4v"), fps,
+                                         (frame.shape[1], frame.shape[0]))
+            writer.write(frame)
+            cv2.imshow(WINDOW, frame)
+            if cv2.waitKey(1) & 0xFF in (ord("q"), 27):
+                break
+    finally:
+        cap.release()
+        if writer is not None:
+            writer.release()
+        cv2.destroyAllWindows()
+
+
+def main(argv=None) -> None:
+    a = build_parser().parse_args(argv)
+    {"run": cmd_run, "calibrate": cmd_calibrate, "replay": cmd_replay,
+     "record": cmd_record}[a.command](a)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,33 @@
+import pytest
+
+from rubikcv.cli import build_parser
+
+
+def test_run_defaults():
+    a = build_parser().parse_args(["run"])
+    assert (a.command, a.camera, a.no_debug, a.port) == ("run", 0, False, 8765)
+    a = build_parser().parse_args(["run", "--camera", "1", "--no-debug"])
+    assert (a.camera, a.no_debug) == (1, True)
+
+
+def test_calibrate():
+    a = build_parser().parse_args(["calibrate", "--camera", "2"])
+    assert (a.command, a.camera, a.pattern, a.out) == ("calibrate", 2, "9x6", "config/camera.json")
+
+
+def test_replay_script_or_video():
+    a = build_parser().parse_args(["replay", "--script", "R U R' U'"])
+    assert (a.command, a.script, a.video) == ("replay", "R U R' U'", None)
+    a = build_parser().parse_args(["replay", "--video", "f.mp4"])
+    assert (a.script, a.video) == (None, "f.mp4")
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(["replay"])
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(["replay", "--script", "R", "--video", "f.mp4"])
+
+
+def test_record():
+    a = build_parser().parse_args(["record", "--out", "clip.mp4"])
+    assert (a.command, a.out, a.camera) == ("record", "clip.mp4", 0)
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(["record"])
