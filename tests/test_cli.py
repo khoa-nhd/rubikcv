@@ -88,3 +88,8 @@ def test_scramble_and_label_parsing(capsys):
     assert (a.command, a.every, a.out) == ("label", 15, "labels.json")
     with pytest.raises(SystemExit):
         build_parser().parse_args(["label", "v.mp4"])
+
+
+def test_eval_perception_args():
+    a = build_parser().parse_args(["eval-perception", "l.json", "--model", "m.onnx", "--worst", "w"])
+    assert (a.command, a.labels, a.model, a.worst) == ("eval-perception", "l.json", "m.onnx", "w")

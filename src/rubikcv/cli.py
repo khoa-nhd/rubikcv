@@ -1,4 +1,4 @@
-"""`rubikcv` command line: run | calibrate | replay | record | eval | scramble | label | synth-dataset."""
+"""`rubikcv` command line: run | calibrate | replay | record | eval | scramble | label | eval-perception | synth-dataset."""
 from __future__ import annotations
 
 import argparse
@@ -75,6 +75,11 @@ def build_parser() -> argparse.ArgumentParser:
     lb.add_argument("--state", required=True, help="54-char facelet state of the cube in the clip")
     lb.add_argument("--every", type=int, default=15, help="label every Nth frame")
     lb.add_argument("--out", default="labels.json")
+
+    ep = sub.add_parser("eval-perception", help="score the perception ONNX model on hand-labelled frames")
+    ep.add_argument("labels", help="labels.json from `rubikcv label`")
+    ep.add_argument("--model", required=True, help="perception ONNX file")
+    ep.add_argument("--worst", default=None, help="folder to save the 10 worst frames as images")
 
     sd = sub.add_parser("synth-dataset", help="render a labelled synthetic training set (needs the render extra)")
     sd.add_argument("out")
@@ -359,6 +364,20 @@ def cmd_label(a) -> None:
     print(f"accepted {n} frames into {a.out}")
 
 
+def cmd_eval_perception(a) -> None:
+    from .eval.perception import evaluate
+    from .label.core import load_labels
+    from .vision.perceive import Perceiver
+    labels = load_labels(a.labels)
+    if not labels["frames"]:
+        raise SystemExit(f"{a.labels} has no labelled frames")
+    try:
+        rep = evaluate(labels, Perceiver(Path(a.model)), Path(a.worst) if a.worst else None)
+    except FileNotFoundError as e:
+        raise SystemExit(str(e))
+    print(rep)
+
+
 def cmd_synth_dataset(a) -> None:
     from .sim.dataset import write_dataset
     write_dataset(Path(a.out), a.n, a.seed, Path(a.backgrounds) if a.backgrounds else None,
@@ -369,7 +388,8 @@ def main(argv=None) -> None:
     a = build_parser().parse_args(argv)
     {"run": cmd_run, "calibrate": cmd_calibrate, "replay": cmd_replay,
      "record": cmd_record, "eval": cmd_eval, "scramble": cmd_scramble,
-     "label": cmd_label, "synth-dataset": cmd_synth_dataset}[a.command](a)
+     "label": cmd_label, "eval-perception": cmd_eval_perception,
+     "synth-dataset": cmd_synth_dataset}[a.command](a)
 
 
 if __name__ == "__main__":
