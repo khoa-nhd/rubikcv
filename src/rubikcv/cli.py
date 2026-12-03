@@ -61,9 +61,11 @@ def build_parser() -> argparse.ArgumentParser:
     rec.add_argument("--camera", type=int, default=0)
 
     col = sub.add_parser("collect", help="guided recording of known-state clips for evaluation")
-    col.add_argument("--n", type=int, default=10, help="number of new clips")
+    col.add_argument("--n", type=int, default=0,
+                     help="number of new clips; 0 = keep going until Q / window close")
     col.add_argument("--out", default="data/clips")
-    col.add_argument("--seconds", type=float, default=20.0)
+    col.add_argument("--seconds", type=float, default=None,
+                     help="optional maximum clip length (default: stop with SPACE)")
     col.add_argument("--camera", type=int, default=0)
 
     ev = sub.add_parser("eval", help="score recognised moves on a recorded clip against hand labels")
