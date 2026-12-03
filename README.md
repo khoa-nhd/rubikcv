@@ -43,7 +43,14 @@ Lệnh này dựng clip tổng hợp từ trạng thái đã giải, chờ trìn
 rubikcv eval clip.mp4 clip.moves.txt --state <54 ký tự>
 ```
 
-5. Ghi kết quả (accuracy, số chèn/xóa/thay, độ trễ, fps) vào `docs/eval-results.md`.
+   Trước khi so sánh, mặc định cả nhãn lẫn kết quả được gộp "X X" / "X' X'" thành "X2"
+   (một nước X2 chậm có thể được nhận thành hai nước X, trạng thái vẫn đúng); thêm `--no-merge`
+   để so nguyên văn.
+5. Ghi kết quả vào `docs/eval-results.md`: accuracy, số chèn/xóa/thay, fps xử lý và độ trễ chốt
+   nước (commit latency). Độ trễ chốt nước của mỗi nước = thời gian trong clip từ frame đầu tiên
+   tầng xoay nằm yên đúng vị trí (trong ±12° quanh k·90°) tới frame phát sự kiện `move`, cộng
+   thời gian xử lý frame đó; riêng phần chờ chốt đã là khoảng 60 ms. `n/a` nghĩa là không nhận
+   được nước nào. Đây không phải thời gian xử lý một frame (xem fps).
    Mục tiêu: clip chậm và vừa đạt >= 95%. Lỗi lặp lại thì thêm test hồi quy dùng frame thật trong `tests/fixtures/`.
 
 ## Kiểm thử

@@ -62,6 +62,8 @@ def build_parser() -> argparse.ArgumentParser:
     ev.add_argument("labels", help="one move per line; blank lines and # comments ignored")
     ev.add_argument("--state", required=True, help="54-char facelet state at the start of the clip")
     ev.add_argument("--calib", default=CAMERA_JSON)
+    ev.add_argument("--no-merge", action="store_true",
+                    help='compare moves as recognised, without merging "X X" into "X2"')
     return p
 
 
@@ -281,13 +283,15 @@ def cmd_eval(a) -> None:
     if intr is not None and tuple(intr.size) != size:
         intr = None
     try:
-        r = run_eval(a.video, a.labels, a.state, intr)
+        r = run_eval(a.video, a.labels, a.state, intr, merge=not a.no_merge)
     except ValueError as e:
         raise SystemExit(str(e))
     print(f"accuracy {r['accuracy']:.1%}  edit distance {r['edit_distance']} "
           f"(ins {r['insertions']}, del {r['deletions']}, sub {r['substitutions']})")
+    lat = r["mean_latency_ms"]
     print(f"{len(r['pred'])} predicted / {len(r['truth'])} labelled moves, {r['frames']} frames, "
-          f"{r['fps']:.1f} fps, mean move latency {r['mean_latency_ms']:.1f} ms")
+          f"{r['fps']:.1f} fps processing, mean commit latency "
+          + ("n/a (no moves)" if lat is None else f"{lat:.0f} ms"))
     print(json.dumps(r))
 
 

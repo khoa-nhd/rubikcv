@@ -42,5 +42,7 @@ def test_replay_wait_client_and_loop():
 
 def test_eval_args():
     a = build_parser().parse_args(["eval", "c.mp4", "c.moves.txt", "--state", "U" * 54])
-    assert (a.command, a.video, a.labels, a.state, a.calib) == (
-        "eval", "c.mp4", "c.moves.txt", "U" * 54, "config/camera.json")
+    assert (a.command, a.video, a.labels, a.state, a.calib, a.no_merge) == (
+        "eval", "c.mp4", "c.moves.txt", "U" * 54, "config/camera.json", False)
+    assert build_parser().parse_args(["eval", "c.mp4", "l.txt", "--state", "U" * 54,
+                                      "--no-merge"]).no_merge

@@ -2,8 +2,9 @@ import cv2
 import numpy as np
 import pytest
 
-from rubikcv.cube.model import SOLVED, apply_moves
-from rubikcv.eval.evaluate import move_accuracy, read_labels, run_eval
+from rubikcv.cube.model import SOLVED
+from rubikcv.eval.evaluate import (commit_latencies, merge_doubles, move_accuracy, read_labels,
+                                   run_eval)
 from rubikcv.sim.script import script_clip
 from rubikcv.sim.synth import default_K
 from rubikcv.vision.camera import Intrinsics
@@ -39,8 +40,7 @@ def test_read_labels(tmp_path):
         read_labels(p)
 
 
-def test_run_eval_synthetic_clip(tmp_path):
-    moves = ["R", "U", "R'", "U'"]
+def _clip(tmp_path, moves, labels):
     K = default_K(*SIZE)
     video = tmp_path / "clip.avi"
     w = cv2.VideoWriter(str(video), cv2.VideoWriter_fourcc(*"MJPG"), 30.0, SIZE)
@@ -48,12 +48,55 @@ def test_run_eval_synthetic_clip(tmp_path):
     for fr in script_clip(SOLVED, moves, K, SIZE, frames_per_move=12, drift_deg=20):
         w.write(fr.image)
     w.release()
-    labels = tmp_path / "clip.moves.txt"
-    labels.write_text("\n".join(moves) + "\n", encoding="utf-8")
-    r = run_eval(video, labels, SOLVED, Intrinsics(K=K, dist=np.zeros(5), size=SIZE))
+    path = tmp_path / "clip.moves.txt"
+    path.write_text("\n".join(labels) + "\n", encoding="utf-8")
+    return video, path, Intrinsics(K=K, dist=np.zeros(5), size=SIZE)
+
+
+def test_run_eval_synthetic_clip(tmp_path):
+    moves = ["R", "U", "R'", "U'"]
+    video, labels, intr = _clip(tmp_path, moves, moves)
+    r = run_eval(video, labels, SOLVED, intr)
     assert r["pred"] == moves and r["accuracy"] == 1.0
-    assert r["frames"] > 0 and r["fps"] > 0 and r["mean_latency_ms"] > 0
-    assert apply_moves(SOLVED, moves)
+    assert r["frames"] > 0 and r["fps"] > 0
+    # commit latency: from the first in-register frame to the move, plus processing; the
+    # snap alone takes SNAP_MS (60 ms) of clip time
+    assert len(r["latencies_ms"]) == 4
+    assert all(60.0 <= x < 400.0 for x in r["latencies_ms"])
+    assert r["mean_latency_ms"] == pytest.approx(np.mean(r["latencies_ms"]))
+
+
+def test_run_eval_merges_double_quarter_turns_by_default(tmp_path):
+    video, labels, intr = _clip(tmp_path, ["R2", "U"], ["R", "R", "U"])
+    r = run_eval(video, labels, SOLVED, intr)
+    assert r["truth"] == ["R2", "U"] and r["accuracy"] == 1.0
+    r = run_eval(video, labels, SOLVED, intr, merge=False)
+    assert r["truth"] == ["R", "R", "U"] and r["accuracy"] < 1.0
+
+
+def test_run_eval_no_moves_latency_is_none(tmp_path):
+    video, labels, intr = _clip(tmp_path, [], ["R"])
+    r = run_eval(video, labels, SOLVED, intr)
+    assert r["pred"] == [] and r["mean_latency_ms"] is None and r["latencies_ms"] == []
+
+
+def test_merge_doubles():
+    assert merge_doubles(["R", "R", "U'", "U'", "F", "R", "R", "R"]) == ["R2", "U2", "F", "R2", "R"]
+    assert merge_doubles(["R2", "R2", "R", "R'"]) == ["R2", "R2", "R", "R'"]
+
+
+def test_commit_latencies_from_turn_events():
+    def turn(face, a):
+        return {"type": "turn", "face": face, "angle": a}
+    frames = [  # (ts, processing seconds, events)
+        (0.0, 0.01, [turn("R", 40.0)]),
+        (0.1, 0.01, [turn("R", 85.0)]),        # first in-register frame
+        (0.2, 0.01, [turn("R", 90.0)]),
+        (0.3, 0.02, [{"type": "move", "move": "R", "ts": 0.3}, turn(None, 0.0)]),
+        (0.4, 0.01, [turn("U", -50.0)]),       # still moving when committed (noise timeout)
+        (0.5, 0.01, [{"type": "move", "move": "U'", "ts": 0.5}, turn(None, 0.0)]),
+    ]
+    assert commit_latencies(frames) == pytest.approx([220.0, 110.0])
 
 
 def test_run_eval_missing_video(tmp_path):
