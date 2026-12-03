@@ -11,7 +11,7 @@ import cv2
 import numpy as np
 from scipy.optimize import linear_sum_assignment
 
-from ..cube.geometry import FACES, sticker_centers, sticker_corners, sticker_normals
+from ..cube.geometry import FACES, NORMALS, layer_mask, sticker_centers, sticker_corners, sticker_normals
 from ..sim.synth import Pose
 from .camera import Intrinsics
 from .faces import FaceGrid
@@ -22,12 +22,18 @@ REPROJ_PX = 6.0             # RANSAC / inlier threshold per corner
 GATE_PITCH = 0.6            # max centre distance for a match, in projected sticker pitches
 LABEL_PENALTY = 1e3         # added to the matching cost when colours disagree
 TRACK_ITERS = 2             # match -> PnP rounds
-MIN_INLIERS = 4             # stickers
+MIN_INLIERS = 3             # stickers (12 corners); a turning F or R layer can hide all but 3
+MIN_TURN_DEG = 3.0          # relative rotation below which two fits are the same body
+AXIS_TOL_DEG = 30.0         # how close that rotation's axis must be to a face normal
+LAYER_SHARE = 0.75          # share of a fit's inliers in one layer for it to be that layer
+CLEAN_PX = 1.2              # mean corner error under which an all-inlier no-turn fit is final
+SCORE_PX = 3.0              # corner error at which a sticker stops supporting a hypothesis
 
 _CENTERS = sticker_centers()
 _NORMALS = sticker_normals()
 _CORNERS = sticker_corners()
 _CANON = np.arange(9).reshape(3, 3)
+_LAYERS = {f: layer_mask(f) for f in FACES}
 
 
 @dataclass
@@ -36,6 +42,7 @@ class PoseResult:
     inliers: dict[int, int]   # index into the stickers passed in -> facelet index
     outliers: list[int]       # every other sticker index (matched but rejected, or unmatched)
     reproj_err: float         # mean corner reprojection error of the inliers, px
+    excluded_layer: str | None = None   # outer layer left out of the body fit (likely turning)
 
 
 def _to_cv(pose: Pose) -> tuple[np.ndarray, np.ndarray]:
@@ -114,12 +121,12 @@ def acquire_pose(grids: list[FaceGrid], labels_per_grid: list[str], facelets: st
     return _from_cv(rvec, tvec), mapping
 
 
-def _match(centers: np.ndarray, labels, facelets: str, rvec, tvec,
-           intr: Intrinsics) -> list[tuple[int, int]]:
-    """Hungarian matching of detections to camera-facing stickers projected with (rvec, tvec)."""
+def _match(centers: np.ndarray, labels, facelets: str, rvec, tvec, intr: Intrinsics,
+           allowed: np.ndarray) -> list[tuple[int, int]]:
+    """Hungarian matching of detections to allowed camera-facing stickers projected with (rvec, tvec)."""
     R = cv2.Rodrigues(rvec)[0]
     cam = _CENTERS @ R.T + tvec.ravel()
-    facing = np.flatnonzero(np.einsum("ij,ij->i", _NORMALS @ R.T, cam) < 0)
+    facing = np.flatnonzero((np.einsum("ij,ij->i", _NORMALS @ R.T, cam) < 0) & allowed)
     if len(facing) == 0:
         return []
     proj = _project(_CENTERS[facing], rvec, tvec, intr)
@@ -140,45 +147,144 @@ def _corner_errors(quads: np.ndarray, facelet_ids: list[int], rvec, tvec, intr) 
     return np.linalg.norm(quads - proj, axis=2).max(axis=1)
 
 
-def track_pose(stickers: list[Sticker], labels, prev: Pose, facelets: str,
-               intr: Intrinsics) -> PoseResult | None:
-    """Refine `prev` against detected stickers; the inliers are the cube body."""
-    if len(stickers) < MIN_INLIERS:
+@dataclass
+class _Fit:
+    rvec: np.ndarray
+    tvec: np.ndarray
+    inliers: dict[int, int]
+    errs: np.ndarray          # max corner error of each inlier sticker, px
+    mean_err: float           # mean corner error of the inliers, px
+    n_matched: int            # detections matched to a sticker in the last round
+
+
+def _fit_round(stickers, centers, labels, facelets, rvec, tvec, intr, allowed,
+               ransac: bool) -> _Fit | None:
+    pairs = _match(centers, labels, facelets, rvec, tvec, intr, allowed)
+    if len(pairs) < MIN_INLIERS:
         return None
-    centers = np.array([s.center for s in stickers], np.float64)
-    rvec, tvec = _to_cv(prev)
     K, dist = intr.K, _dist(intr)
-    inliers: dict[int, int] = {}
-    err = np.inf
-    for _ in range(TRACK_ITERS):
-        pairs = _match(centers, labels, facelets, rvec, tvec, intr)
-        if len(pairs) < MIN_INLIERS:
-            return None
-        det = [k for k, _ in pairs]
-        fac = [i for _, i in pairs]
-        guess = _project(_CORNERS[fac], rvec, tvec, intr)
-        quads = np.array([_align(stickers[k].quad, g) for k, g in zip(det, guess)], np.float64)
-        obj = _CORNERS[fac].reshape(-1, 3).astype(np.float64)
-        img = quads.reshape(-1, 2)
+    det = [k for k, _ in pairs]
+    fac = [i for _, i in pairs]
+    guess = _project(_CORNERS[fac], rvec, tvec, intr)
+    quads = np.array([_align(stickers[k].quad, g) for k, g in zip(det, guess)], np.float64)
+    obj = _CORNERS[fac].reshape(-1, 3).astype(np.float64)
+    img = quads.reshape(-1, 2)
+    if ransac:
         ok, r_new, t_new, _ = cv2.solvePnPRansac(
             obj, img, K, dist, rvec.copy(), tvec.copy(), useExtrinsicGuess=True,
             iterationsCount=200, reprojectionError=REPROJ_PX, confidence=0.999,
             flags=cv2.SOLVEPNP_ITERATIVE)
         if not ok:
             return None
-        good = _corner_errors(quads, fac, r_new, t_new, intr) < REPROJ_PX
-        if good.sum() < MIN_INLIERS:
-            return None
-        sel = np.repeat(good, 4)
-        r_new, t_new = cv2.solvePnPRefineLM(obj[sel], img[sel], K, dist, r_new, t_new)
-        e = _corner_errors(quads, fac, r_new, t_new, intr)
-        good = e < REPROJ_PX
-        if good.sum() < MIN_INLIERS:
-            return None
-        rvec, tvec = r_new, t_new
-        inliers = {det[n]: fac[n] for n in np.flatnonzero(good)}
-        corner_err = np.linalg.norm(
-            quads[good] - _project(_CORNERS[np.array(fac)[good]], rvec, tvec, intr), axis=2)
-        err = float(corner_err.mean())
-    outliers = [k for k in range(len(stickers)) if k not in inliers]
-    return PoseResult(_from_cv(rvec, tvec), inliers, outliers, err)
+    else:  # later rounds start from a fitted pose: inlier pass + LM is enough
+        r_new, t_new = rvec.copy(), tvec.copy()
+    good = _corner_errors(quads, fac, r_new, t_new, intr) < REPROJ_PX
+    if good.sum() < MIN_INLIERS:
+        return None
+    sel = np.repeat(good, 4)
+    r_new, t_new = cv2.solvePnPRefineLM(obj[sel], img[sel], K, dist, r_new, t_new)
+    e = _corner_errors(quads, fac, r_new, t_new, intr)
+    good = e < REPROJ_PX
+    if good.sum() < MIN_INLIERS:
+        return None
+    gi = np.flatnonzero(good)
+    corner_err = np.linalg.norm(
+        quads[gi] - _project(_CORNERS[np.array(fac)[gi]], r_new, t_new, intr), axis=2)
+    return _Fit(r_new, t_new, {det[n]: fac[n] for n in gi}, e[gi], float(corner_err.mean()),
+                len(pairs))
+
+
+def _fit_hypothesis(stickers, centers, labels, facelets, prev_r, prev_t, intr, allowed) -> _Fit | None:
+    """TRACK_ITERS rounds of match -> PnP from prev; keeps the last round that succeeded."""
+    best, rvec, tvec = None, prev_r, prev_t
+    for n in range(TRACK_ITERS):
+        fit = _fit_round(stickers, centers, labels, facelets, rvec, tvec, intr, allowed, n == 0)
+        if fit is None:
+            break
+        best, rvec, tvec = fit, fit.rvec, fit.tvec
+    return best
+
+
+def _angle(R: np.ndarray) -> float:
+    return float(np.linalg.norm(cv2.Rodrigues(R)[0]))
+
+
+def _layer_share(fit: _Fit, face: str) -> float:
+    return float(_LAYERS[face][list(fit.inliers.values())].mean())
+
+
+def _turned_layer(body: _Fit, other: _Fit) -> str | None:
+    """Outer layer that `other` follows if it is `body` with one layer turned, else None.
+
+    `other` is a turned layer of `body` when their relative rotation (cube frame) is about a
+    face axis and most inliers of `other`, but not of `body`, lie in that layer. "Most" rather
+    than "all": at small turns a few body stickers still fit the layer pose within REPROJ_PX.
+    """
+    rel = cv2.Rodrigues(cv2.Rodrigues(body.rvec)[0].T @ cv2.Rodrigues(other.rvec)[0])[0].ravel()
+    ang = float(np.linalg.norm(rel))
+    if np.degrees(ang) < MIN_TURN_DEG:
+        return None
+    axis = rel / ang
+    for f in FACES:
+        if abs(NORMALS[f] @ axis) >= np.cos(np.radians(AXIS_TOL_DEG)) \
+                and _layer_share(other, f) >= LAYER_SHARE and _layer_share(body, f) < 0.5:
+            return f
+    return None
+
+
+def _score(fit: _Fit) -> float:
+    """Truncated-quadratic support: precise inliers count fully, marginal ones little."""
+    return float(np.clip(1.0 - (fit.errs / SCORE_PX) ** 2, 0.0, None).sum())
+
+
+def track_pose(stickers: list[Sticker], labels, prev: Pose, facelets: str,
+               intr: Intrinsics) -> PoseResult | None:
+    """Refine `prev` against detected stickers; the inliers are the cube body.
+
+    Hypotheses: no layer turned, or one of the 6 outer layers turned (its 21 stickers are
+    excluded from matching and fitting). Each is fitted from prev and scored by its precise
+    support; a fit that is another fit with one layer turned (see _turned_layer) never wins,
+    so the body pose is kept even when the turning layer has more visible stickers.
+    """
+    if len(stickers) < MIN_INLIERS:
+        return None
+    centers = np.array([s.center for s in stickers], np.float64)
+    prev_r, prev_t = _to_cv(prev)
+    fits: list[tuple[str | None, _Fit]] = []
+    for layer in (None, *FACES):
+        allowed = np.ones(54, bool) if layer is None else ~_LAYERS[layer]
+        fit = _fit_hypothesis(stickers, centers, labels, facelets, prev_r, prev_t, intr, allowed)
+        if fit is None:
+            continue
+        if layer is None and len(fit.inliers) == fit.n_matched and fit.mean_err < CLEAN_PX:
+            # every match fits precisely: nothing is turning, skip the layer hypotheses
+            outliers = [k for k in range(len(stickers)) if k not in fit.inliers]
+            return PoseResult(_from_cv(fit.rvec, fit.tvec), fit.inliers, outliers, fit.mean_err)
+        fits.append((layer, fit))
+    if not fits:
+        return None
+    fits.sort(key=lambda lf: (-round(_score(lf[1]), 6), lf[0] is not None))
+    prev_R = np.asarray(prev.R, np.float64)
+
+    def from_prev(f: _Fit) -> float:
+        return _angle(cv2.Rodrigues(f.rvec)[0] @ prev_R.T)
+
+    def is_layer_of(a: _Fit, b: _Fit) -> bool:
+        """a is b with one layer turned (if each looks like a turned layer of the other, e.g.
+        an F turn seen as a B turn, the one farther from prev is the layer)."""
+        if _turned_layer(b, a) is None:
+            return False
+        return _turned_layer(a, b) is None or from_prev(a) > from_prev(b)
+
+    for layer, fit in fits:  # best-scoring fit that is not a turned layer of another fit
+        if not any(is_layer_of(fit, other) for _, other in fits):
+            break
+    else:
+        layer, fit = fits[0]
+    # report the layer seen turning against this fit, else the one its hypothesis left out
+    # (the sort above lets the no-turn hypothesis win ties, so that is only set when needed)
+    seen = [t for _, other in fits if is_layer_of(other, fit) and (t := _turned_layer(fit, other))]
+    if seen:
+        layer = seen[0]
+    outliers = [k for k in range(len(stickers)) if k not in fit.inliers]
+    return PoseResult(_from_cv(fit.rvec, fit.tvec), fit.inliers, outliers, fit.mean_err, layer)

@@ -1,5 +1,6 @@
 import cv2
 import numpy as np
+import pytest
 
 from rubikcv.cube.geometry import layer_mask
 from rubikcv.sim.synth import Pose, look_at_pose, render_cube
@@ -85,19 +86,32 @@ def test_track_pose_converges_from_8_degrees():
         assert res.reproj_err < 3.0
         assert set(res.inliers).isdisjoint(res.outliers)
         assert set(res.inliers) | set(res.outliers) == set(range(len(st)))
+        assert res.excluded_layer is None
 
 
-def test_track_pose_with_turned_layer_keeps_body_and_rejects_layer():
-    fl, true, fr = _frame(turn=("R", 30))
-    st, res = _track(fr, fl, _offset(true, 3.0, (0, 1, 0)))
+# (face, angle, min body inliers): from look_at_pose((5,4,8)) a turning R or F layer often shows
+# more stickers than the body (a turning F at -30 deg leaves only 3 body stickers detectable)
+TURNS = ([("R", a, 5) for a in (-30, -25, -20, -15, -10, 10, 15, 20, 25, 30)]
+         + [("F", a, 3) for a in (-30, -25, -20, -15, -10, 10, 15, 20, 25, 30)]
+         + [("U", a, 5) for a in (-30, -20, -10, 10, 20, 30)])
+
+
+@pytest.mark.parametrize("prev_off", [0.0, 3.0])
+@pytest.mark.parametrize("face,angle,min_body", TURNS)
+def test_track_pose_with_turned_layer_keeps_body_and_rejects_layer(face, angle, min_body, prev_off):
+    fl, true, fr = _frame(turn=(face, angle))
+    st, res = _track(fr, fl, _offset(true, prev_off, (0, 1, 0)))
     assert res is not None
     assert _rot_err(res.pose, true) < 2.0
+    assert _trans_err(res.pose, true) < 0.03
     truth = match(fr, st, tol=10.0)
-    in_r = layer_mask("R")
-    r_dets = [k for k, i in enumerate(truth) if i is not None and in_r[i]]
-    assert r_dets  # the turned layer is visible
-    assert all(k in res.outliers for k in r_dets)
-    assert all(truth[k] == i and not in_r[i] for k, i in res.inliers.items())
+    in_layer = layer_mask(face)
+    layer_dets = [k for k, i in enumerate(truth) if i is not None and in_layer[i]]
+    assert layer_dets  # the turned layer is visible
+    assert all(k in res.outliers for k in layer_dets)
+    assert all(truth[k] == i and not in_layer[i] for k, i in res.inliers.items())
+    assert len(res.inliers) >= min_body
+    assert res.excluded_layer == face
 
 
 def test_track_pose_none_without_stickers():
