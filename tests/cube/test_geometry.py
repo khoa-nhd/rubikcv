@@ -52,3 +52,12 @@ def test_corner_order_up_face():
     h = 0.43
     expected = [(-1 - h, 1.5, -1 - h), (-1 + h, 1.5, -1 - h), (-1 + h, 1.5, -1 + h), (-1 - h, 1.5, -1 + h)]
     assert np.allclose(sticker_corners(0.86)[0], expected)
+
+
+def test_sticker_corners_wind_consistently_with_normals():
+    corners, centers, normals = sticker_corners(), sticker_centers(), sticker_normals()
+    for i in range(54):
+        tl, tr, _, bl = corners[i][0], corners[i][1], corners[i][2], corners[i][3]
+        assert np.allclose(corners[i].mean(axis=0), centers[i])
+        # right x down points into the cube (F: x cross -y = -z)
+        assert np.cross(tr - tl, bl - tl) @ normals[i] < 0
