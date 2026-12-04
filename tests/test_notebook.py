@@ -64,3 +64,21 @@ def test_notebook_setup_handles_zip_and_unpacked_inputs(tmp_path, mode):
             assert g["DATA"].startswith(str(data_in))     # read in place
     finally:
         sys.path[:] = old_path
+
+
+def test_find_input_locates_datasets_under_any_mount_path(tmp_path):
+    g = {}
+    exec(_cells()[0], g)                             # off Kaggle: defines find_input only
+    root = tmp_path / "input"
+    src = root / "datasets" / "someuser" / "rubikcv-src"
+    (src / "src" / "rubikcv").mkdir(parents=True)
+    (src / "src" / "rubikcv" / "__init__.py").write_text("")
+    (src / "pyproject.toml").write_text("")
+    data = root / "datasets" / "someuser" / "rubikcv-synth" / "synth-v1"
+    (data / "shard0000").mkdir(parents=True)
+    (data / "shard0000" / "labels.jsonl").write_text("{}\n")
+    assert g["find_input"]("src", str(root)) == str(src)
+    assert g["find_input"]("data", str(root)) == str(data)
+    (root / "datasets" / "someuser" / "z").mkdir()
+    (root / "datasets" / "someuser" / "z" / "rubikcv-src.zip").write_bytes(b"")
+    assert g["find_input"]("src", str(root)).endswith("rubikcv-src.zip")
