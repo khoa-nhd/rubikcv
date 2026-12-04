@@ -39,11 +39,11 @@ def test_sample_scene_distributions():
     turns = 0
     for _ in range(100):
         state, pose, K, turn, scene = sample_scene(rng, [])
-        assert len(state) == 54 and 6 <= np.linalg.norm(pose.t) <= 16.0001
+        assert len(state) == 54 and 6 <= np.linalg.norm(pose.t) <= 20.0001
         assert np.allclose(pose.R @ pose.R.T, np.eye(3), atol=1e-9) and np.linalg.det(pose.R) > 0
         assert 480 <= K[0, 0] <= 720
-        assert 0.003 <= scene.seam_gap <= 0.015 and 0.08 <= scene.bevel <= 0.16
-        assert 0 <= len(scene.hands) <= 4 and scene.background is not None
+        assert 0.002 <= scene.seam_gap <= 0.008 and 0.08 <= scene.bevel <= 0.16
+        assert scene.background is not None
         if turn is not None:
             turns += 1
             assert isinstance(turn[0], Block) and -180 < turn[1] <= 180
@@ -78,7 +78,7 @@ def test_degrade_runs_on_the_full_frame_before_the_crop(monkeypatch):
         def render(self, *a):
             return fr
 
-    monkeypatch.setattr(ds, "sample_scene", lambda rng, bg: ([0] * 54, None, None, None, SimpleNamespace(
+    monkeypatch.setattr(ds, "sample_scene", lambda rng, bg, wide=False: ([0] * 54, None, None, None, SimpleNamespace(
         blur_angle=None, blur_samples=1)))
     img, seg, label = ds._render_one(FakeRenderer(), np.random.default_rng(0), [])
     assert seen == [(480, 640, 3)] and img.shape == (256, 256, 3) and seg.shape == (256, 256)

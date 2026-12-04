@@ -55,6 +55,7 @@ class Scene:
     logo: bool = True
     background: np.ndarray | None = None      # (H, W, 3) BGR
     hands: list[Capsule] = field(default_factory=list)
+    body_rgb: tuple[int, int, int] = BODY_RGB  # plastic seen in the seams
     blur_pose: Pose | None = None
     blur_angle: float | None = None      # None = hold the start angle
     blur_samples: int = 1
@@ -169,7 +170,7 @@ class GLRenderer:
         u["u_fseg"].write(np.array([2 + FACES.index(c) for c in state], np.float32).tobytes())
         ring = 4 if (scene.logo and state[4] == "U") else -1
         u["u_ring_fid"].value = ring
-        u["u_body"].value = tuple(v / 255 for v in BODY_RGB)
+        u["u_body"].value = tuple(v / 255 for v in scene.body_rgb)
         u["u_ring"].value = tuple(v / 255 for v in RING_RGB)
         u["u_light_dir"].value = tuple(float(v) for v in scene.light_dir)
         u["u_light_rgb"].value = tuple(float(v) for v in scene.light_rgb)
