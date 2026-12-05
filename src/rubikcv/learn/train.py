@@ -47,6 +47,25 @@ def evaluate(model, loader, dev, amp: bool) -> float:
     return tot / max(n, 1)
 
 
+def split_indices(items, labels, val_frac: float, limit: int = 0, holdout_tail: int = 500,
+                  seed: int = 0) -> tuple[list[int], list[int]]:
+    """(train, val) dataset indices. The last `holdout_tail` pose-labelled samples of the last shard
+    (exactly what `eval-synth` scores, same order) always go to val; `val_frac` of the remaining
+    (optionally first `limit` of a seeded shuffle) is added to val at random."""
+    tail: list[int] = []
+    if items and holdout_tail > 0:
+        last = items[-1][0]
+        cand = [i for i, (shard, _) in enumerate(items) if shard == last and "R" in labels[i]]
+        tail = cand[-holdout_tail:]
+    skip = set(tail)
+    perm = torch.randperm(len(items), generator=torch.Generator().manual_seed(seed)).tolist()
+    idx = [i for i in perm if i not in skip]
+    if limit:
+        idx = idx[:limit]
+    n_val = max(1, int(len(idx) * val_frac))
+    return idx[n_val:], tail + idx[:n_val]
+
+
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--data", type=Path, required=True)
@@ -56,6 +75,8 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--lr", type=float, default=1e-3)
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--val-frac", type=float, default=0.02)
+    ap.add_argument("--holdout-tail", type=int, default=500,
+                    help="last N samples of the last shard are never trained on (what eval-synth scores)")
     ap.add_argument("--limit", type=int, default=0, help="use only the first N samples (debug)")
     ap.add_argument("--max-steps", type=int, default=0, help="stop each epoch after N steps (smoke runs)")
     ap.add_argument("--no-pretrained", action="store_true")
@@ -66,11 +87,8 @@ def main(argv: list[str] | None = None) -> None:
     amp = dev.type == "cuda"
     a.out.mkdir(parents=True, exist_ok=True)
     ds = SynthDataset(a.data, augment=True)
-    idx = torch.randperm(len(ds), generator=torch.Generator().manual_seed(0)).tolist()
-    if a.limit:
-        idx = idx[:a.limit]
-    n_val = max(1, int(len(idx) * a.val_frac))
-    val_ds, train_ds = Subset(ds, idx[:n_val]), Subset(ds, idx[n_val:])
+    tr_idx, val_idx = split_indices(ds.items, ds.labels, a.val_frac, a.limit, a.holdout_tail)
+    val_ds, train_ds = Subset(ds, val_idx), Subset(ds, tr_idx)
     kw = dict(num_workers=a.workers, pin_memory=amp, persistent_workers=a.workers > 0)
     tl = DataLoader(train_ds, batch_size=a.batch, shuffle=True, drop_last=True, **kw)
     if len(tl) == 0:

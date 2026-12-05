@@ -94,7 +94,7 @@ def test_train_main_smoke_and_resume(tmp_path, capsys):
     data = _tiny_set(tmp_path)
     out = tmp_path / "out"
     base = ["--data", str(data), "--out", str(out), "--batch", "4", "--workers", "0",
-            "--no-pretrained", "--val-frac", "0.25"]
+            "--no-pretrained", "--holdout-tail", "0", "--val-frac", "0.25"]
     main(base + ["--epochs", "1"])
     assert (out / "last.pt").exists() and (out / "best.pt").exists()
     assert (out / "perception-m1.onnx").exists()
@@ -107,7 +107,7 @@ def test_train_main_smoke_and_resume(tmp_path, capsys):
 def test_train_main_max_steps_caps_each_epoch(tmp_path, capsys):
     from rubikcv.learn.train import main
     main(["--data", str(_tiny_set(tmp_path)), "--out", str(tmp_path / "o"), "--batch", "2", "--workers", "0",
-          "--no-pretrained", "--epochs", "1", "--val-frac", "0.25", "--max-steps", "1"])
+          "--no-pretrained", "--holdout-tail", "0", "--epochs", "1", "--val-frac", "0.25", "--max-steps", "1"])
     out = capsys.readouterr().out
     assert "epoch 0" in out and (tmp_path / "o" / "perception-m1.onnx").exists()
 
@@ -116,7 +116,7 @@ def test_train_main_rejects_too_small_a_train_set(tmp_path):
     from rubikcv.learn.train import main
     with pytest.raises(ValueError, match="fewer than batch"):
         main(["--data", str(_tiny_set(tmp_path)), "--out", str(tmp_path / "o"), "--batch", "64",
-              "--workers", "0", "--no-pretrained", "--epochs", "1"])
+              "--workers", "0", "--no-pretrained", "--holdout-tail", "0", "--epochs", "1"])
 
 
 def test_onnx_export_failure_does_not_crash_training(tmp_path, monkeypatch, capsys):
@@ -125,7 +125,7 @@ def test_onnx_export_failure_does_not_crash_training(tmp_path, monkeypatch, caps
         raise ImportError("no onnx")
     monkeypatch.setattr(tr, "export_onnx", boom)
     tr.main(["--data", str(_tiny_set(tmp_path)), "--out", str(tmp_path / "o"), "--batch", "4",
-             "--workers", "0", "--no-pretrained", "--epochs", "1", "--val-frac", "0.25"])
+             "--workers", "0", "--no-pretrained", "--holdout-tail", "0", "--epochs", "1", "--val-frac", "0.25"])
     assert (tmp_path / "o" / "last.pt").exists() and "WARNING" in capsys.readouterr().out
 
 

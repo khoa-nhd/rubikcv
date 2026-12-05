@@ -115,9 +115,12 @@ class Perceiver:
                 p.pose = choose_identity(p, pose_sym, K, prev, state)
                 p.pose_source = "dense"
         if p.pose is None:
-            p.pose = self._corner_pose(corners, ok, K)
-            if p.pose is not None:
-                p.pose_source = "corners"
+            pose_c = self._corner_pose(corners, ok, K)
+            if pose_c is not None:
+                if prev is not None:
+                    from .dense_pose import choose_identity    # same hysteresis as the dense path
+                    pose_c = choose_identity(p, pose_c, K, prev, state)
+                p.pose, p.pose_source = pose_c, "corners"
         p.ms = (time.perf_counter() - t0) * 1000.0
         return p
 

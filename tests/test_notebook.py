@@ -101,4 +101,12 @@ def test_find_input_prefers_the_highest_synth_version(tmp_path):
 def test_notebook_trains_exports_then_evaluates_on_synth():
     cells = _cells()
     assert "train.main" in cells[3] and "--resume" in cells[3]
-    assert "eval-synth" in cells[4] and "perception-m1.onnx" in cells[4]
+    assert "evaluate_synth" in cells[4] and "perception-m1.onnx" in cells[4]
+
+
+def test_notebook_installs_onnxruntime_and_eval_avoids_cli():
+    cells = _cells()
+    assert "onnxruntime" in cells[1]
+    ev = cells[4]
+    assert "rubikcv.cli" not in ev and "import cli" not in ev     # cli pulls in websockets via server.py
+    assert "synth_pose" in ev and "Perceiver" in ev and "perception-m1.onnx" in ev

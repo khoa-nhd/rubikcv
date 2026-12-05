@@ -141,3 +141,17 @@ def test_centre_with_logo_ring_reads_its_face_colour():
     p.seg_prob[2, ...] = 0.0
     p.seg_prob[1, ...] = 1.0                                     # all body: unknown
     assert np.isnan(facelet_probs(p, pose, K, None)[4]).all()
+
+
+def test_corner_fallback_keeps_prev_identity_when_colours_are_ambiguous():
+    from rubikcv.cube.symmetry import CUBE_ROTATIONS
+    K = default_K(256, 256)
+    pose = look_at_pose((5, 4, 8))
+    corners = project(pose, K, corner_points())
+    frame = np.zeros((256, 256, 3), np.uint8)
+    base = oracle(corners).run(frame, (0, 0, 256, 256), K)
+    assert base.pose is not None and base.pose_source == "corners"
+    g = next(g for g in CUBE_ROTATIONS if rot_err_deg(g, np.eye(3)) > 60)
+    prev = Pose(R=base.pose.R @ g, t=base.pose.t)
+    q = oracle(corners).run(frame, (0, 0, 256, 256), K, prev=prev)      # uniform seg: colours say nothing
+    assert q.pose_source == "corners" and rot_err_deg(q.pose.R, prev.R) < 1e-6
