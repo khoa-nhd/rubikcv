@@ -8,7 +8,7 @@ import torch
 
 from .model import PerceptionNet
 
-OUTPUTS = ("heat", "vis", "seg", "block", "angle")
+OUTPUTS = ("heat", "vis", "seg", "block", "angle", "coord", "conf")
 
 
 class _Flat(torch.nn.Module):

@@ -13,6 +13,11 @@ Deciding wide versus outer over time is the M3 tracker's job, not the per-frame 
 
 Class numbering is that of `rubikcv.cube.blocks` (axis * 5 + layer-set index, 15 = no turn); it is
 duplicated here as plain integers so that `learn` needs no GL / sim imports.
+
+Body coordinates (`coord/`, synth-v3 on): decoded with `sim.dataset.decode_coord` (pure numpy) into
+normalised units. `coord_mask` is 1 where the PNG is non-zero and the seg pixel the label was sampled
+from (crop px 4 i + 2) is >= 1. Shards without `coord/` (synth-v1/v2) give zero coord and mask, so the
+coord loss term is 0 for them. The coord loss is the min over the 24 cube rotations (`symmetric_coord_loss`).
 """
 from __future__ import annotations
 
@@ -25,6 +30,9 @@ import torch
 import torch.nn.functional as F
 from torch.utils.data import Dataset
 
+from ..cube.symmetry import CUBE_ROTATIONS
+from ..sim.dataset import decode_coord
+
 CROP = 256
 OUT = 64
 STRIDE = CROP // OUT
@@ -32,7 +40,8 @@ SIGMA = 1.5
 NO_TURN = 15
 # rubikcv.cube.blocks layer-set order: {1}, {-1}, {0}, {0,1}, {-1,0}
 _SET_OUTER_POS, _SET_OUTER_NEG, _SET_SLICE, _SET_WIDE_POS, _SET_WIDE_NEG = range(5)
-LOSS_WEIGHTS = {"heat": 1.0, "vis": 0.5, "seg": 1.0, "block": 0.5, "angle": 0.5}
+_ROT = torch.from_numpy(np.array(CUBE_ROTATIONS, np.float32))          # (24, 3, 3)
+LOSS_WEIGHTS = {"heat": 1.0, "vis": 0.5, "seg": 1.0, "block": 0.5, "angle": 0.5, "coord": 1.0}
 
 
 def seg_majority(seg: np.ndarray, classes: int = 8) -> np.ndarray:
@@ -110,6 +119,7 @@ class SynthDataset(Dataset):
         block, angle, corners_ok = canonical_turn(int(r["block"]), float(r["angle"]))
         ang = angle_target(angle) if block != NO_TURN else np.zeros(2, np.float32)
         x = torch.from_numpy(np.ascontiguousarray(img[..., ::-1].transpose(2, 0, 1))).float() / 255.0
+        coord, coord_mask = coord_targets(shard / "coord" / f"{name}.png", seg)
         return {
             "image": x,
             "heat": torch.from_numpy(heat_targets(corners, vis)),
@@ -118,7 +128,19 @@ class SynthDataset(Dataset):
             "corner_mask": torch.tensor(float(corners_ok)),
             "block": torch.tensor(block, dtype=torch.long),
             "angle": torch.from_numpy(ang),
+            "coord": torch.from_numpy(coord),
+            "coord_mask": torch.from_numpy(coord_mask),
         }
+
+
+def coord_targets(path: Path, seg: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """-> coord (3, 64, 64) float32 normalised, mask (64, 64) float32. Both zero if `path` is missing."""
+    if not path.exists():
+        return np.zeros((3, OUT, OUT), np.float32), np.zeros((OUT, OUT), np.float32)
+    png = cv2.imread(str(path), cv2.IMREAD_COLOR)        # written with cv2.imwrite: same channel order
+    mask = (png.any(-1) & (seg[STRIDE // 2::STRIDE, STRIDE // 2::STRIDE] >= 1)).astype(np.float32)
+    coord = decode_coord(png) * mask[..., None]
+    return np.ascontiguousarray(coord.transpose(2, 0, 1), np.float32), mask
 
 
 # -- losses ------------------------------------------------------------------------------------
@@ -132,6 +154,24 @@ def focal_heat_loss(logits: torch.Tensor, target: torch.Tensor, vis: torch.Tenso
     m = vis[:, :, None, None]
     n = (pos * m).sum().clamp(min=1.0)
     return ((pos_l + neg_l) * m).sum() / n
+
+
+def symmetric_coord_loss(pred: torch.Tensor, conf: torch.Tensor, target: torch.Tensor,
+                         mask: torch.Tensor) -> torch.Tensor:
+    """Laplace NLL |pred - g target|_1 exp(-s) + s, masked mean per image, min over the 24 cube
+    rotations g, then averaged over the images whose mask is non-empty (an empty mask contributes 0).
+
+    pred, target (B, 3, H, W); conf s (B, 1, H, W); mask (B, H, W)."""
+    pred, s, target, mask = pred.float(), conf.float(), target.float(), mask.float()
+    G = _ROT.to(pred.device)
+    rot = torch.einsum("gij,bjhw->bgihw", G, target)                       # (B, 24, 3, H, W)
+    l1 = (pred[:, None] - rot).abs().sum(2)                                # (B, 24, H, W)
+    nll = l1 * torch.exp(-s) + s                                           # s broadcasts over g
+    n = mask.sum((-2, -1))                                                 # (B,)
+    per = (nll * mask[:, None]).sum((-2, -1)) / n.clamp(min=1.0)[:, None]  # (B, 24)
+    best = per.min(dim=1).values
+    has = (n > 0).float()
+    return (best * has).sum() / has.sum().clamp(min=1.0)
 
 
 def compute_loss(out: dict[str, torch.Tensor], batch: dict[str, torch.Tensor]):
@@ -148,5 +188,9 @@ def compute_loss(out: dict[str, torch.Tensor], batch: dict[str, torch.Tensor]):
     turning = (batch["block"] != NO_TURN).float()
     d2 = ((out["angle"].float() - batch["angle"]) ** 2).sum(-1)
     parts["angle"] = (d2 * turning).sum() / turning.sum().clamp(min=1.0)
+    if "coord" in out and "coord_mask" in batch:
+        parts["coord"] = symmetric_coord_loss(out["coord"], out["conf"], batch["coord"], batch["coord_mask"])
+    else:
+        parts["coord"] = torch.zeros((), device=vis.device)
     total = sum(LOSS_WEIGHTS[k] * v for k, v in parts.items())
     return total, parts

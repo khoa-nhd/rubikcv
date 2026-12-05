@@ -8,6 +8,9 @@ Output dict:
   block (B, 16)         turning-block logits, 15 = no turn
   angle (B, 2)          unnormalised (sin 4a, cos 4a); a turning layer looks the same every 90
                         degrees, so only 4a is learnable. Decode as atan2(s, c) / 4 -> (-45, 45].
+  coord (B, 3, 64, 64)  body coordinates, normalised (surface at |c|max = 1), tanh x 1.05; defined
+                        only up to one of the 24 cube rotations (see learn.data.symmetric_coord_loss)
+  conf  (B, 1, 64, 64)  log-scale s of the Laplace coord likelihood (lower = more confident)
 """
 from __future__ import annotations
 
@@ -19,6 +22,7 @@ MEAN = (0.485, 0.456, 0.406)
 STD = (0.229, 0.224, 0.225)
 _TAPS = (3, 6, 12, 16)          # features index at stride 4, 8, 16, 32
 DEC = 64
+COORD_SCALE = 1.05              # matches sim.dataset.COORD_RANGE
 
 
 def _cbr(cin: int, cout: int, k: int = 1, groups: int = 1) -> nn.Sequential:
@@ -49,6 +53,7 @@ class PerceptionNet(nn.Module):
                                      nn.Sequential(_cbr(DEC, DEC, 3, groups=DEC), _cbr(DEC, DEC))])
         self.heat = nn.Sequential(_cbr(DEC, 32, 3), nn.Conv2d(32, 8, 1))
         self.seg = nn.Sequential(_cbr(DEC, 32, 3), nn.Conv2d(32, 8, 1))
+        self.pose = nn.Sequential(_cbr(DEC, 32, 3), nn.Conv2d(32, 4, 1))       # coord xyz + conf s
         self.glob = nn.Sequential(nn.Linear(chans[-1], 256), nn.Hardswish(), nn.Linear(256, 8 + 16 + 2))
 
     def forward(self, x: torch.Tensor) -> dict[str, torch.Tensor]:
@@ -63,5 +68,7 @@ class PerceptionNet(nn.Module):
         y = top
         for lvl in (2, 1, 0):                                            # stride 16, 8, 4
             y = self.smooth[lvl](self.lat[lvl](taps[lvl]) + F.interpolate(y, scale_factor=2.0, mode="nearest"))
+        p = self.pose(y)
         return {"heat": self.heat(y), "vis": g[:, :8], "seg": self.seg(y),
-                "block": g[:, 8:24], "angle": g[:, 24:26]}
+                "block": g[:, 8:24], "angle": g[:, 24:26],
+                "coord": torch.tanh(p[:, :3]) * COORD_SCALE, "conf": p[:, 3:4]}
