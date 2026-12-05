@@ -25,6 +25,20 @@ HELD_TILT, HELD_ROLL = 40.0, 25.0     # deg
 WIDE_P = 0.25                         # share of wide crops (the cube fills WIDE_FILL of the crop side)
 WIDE_FILL = (0.25, 0.6)
 BLUR_P = 0.15
+COORD_SIZE = CROP // 4                 # coord labels live on the stride-4 grid
+COORD_RANGE = 1.05                     # encoded range, cube units (surface at 1.0)
+
+
+def encode_coord(coord: np.ndarray, valid: np.ndarray) -> np.ndarray:
+    """(n, 3) body coords -> uint8; 0 where not valid."""
+    v = np.clip(np.rint((np.nan_to_num(coord) / COORD_RANGE + 1.0) * 127.5), 0, 255).astype(np.uint8)
+    v[~valid] = 0
+    return v
+
+
+def decode_coord(png: np.ndarray) -> np.ndarray:
+    """Inverse of the PNG encoding: (64, 64, 3) uint8 -> float32 body coords in cube units (edge 2)."""
+    return ((np.asarray(png, np.float32) / 127.5) - 1.0) * COORD_RANGE
 
 
 # -- scene sampling ---------------------------------------------------------------------------
@@ -284,7 +298,14 @@ def _render_one(renderer, rng: np.random.Generator, backgrounds):
         s = (n // 2) / (n - 1) if n > 1 else 0.0     # the label buffers are the middle sample
         angle = float((1 - s) * a0 + s * a1)
     corners = fr.corners2d @ M[:, :2].T + M[:, 2]
-    return img, seg, {
+    coord_full = np.nan_to_num(fr.coord, nan=0.0)
+    coord_crop = cv2.warpAffine(coord_full, M, (CROP, CROP), flags=cv2.INTER_NEAREST, borderValue=0)
+    s4 = seg[2::4, 2::4]
+    coord_png = encode_coord(coord_crop[2::4, 2::4], (s4 >= 1)[..., None] & np.ones(3, bool))
+    K_crop = np.vstack([M, [0, 0, 1.0]]) @ K
+    return img, seg, coord_png, {
+        "R": np.round(fr.label_R, 6).tolist(), "t": np.round(fr.label_t, 6).tolist(),
+        "K": K_crop.tolist(),
         "corners": np.round(corners, 2).tolist(), "corner_visible": fr.corner_visible.astype(int).tolist(),
         "block": int(block), "angle": round(angle, 3), "visible": fr.visible.astype(int).tolist(),
         "state": state}
@@ -297,13 +318,15 @@ def _write_shard(renderer, out_dir: Path, shard_idx: int, start: int, count: int
         return
     (sdir / "img").mkdir(parents=True, exist_ok=True)
     (sdir / "seg").mkdir(parents=True, exist_ok=True)
+    (sdir / "coord").mkdir(parents=True, exist_ok=True)
     lines = []
     for i in range(start, start + count):
         rng = np.random.default_rng([seed, i])
-        img, seg, label = _render_one(renderer, rng, backgrounds)
+        img, seg, coord, label = _render_one(renderer, rng, backgrounds)
         name = f"{i:07d}"
         cv2.imwrite(str(sdir / "img" / f"{name}.jpg"), img, [cv2.IMWRITE_JPEG_QUALITY, 95])
         cv2.imwrite(str(sdir / "seg" / f"{name}.png"), seg)
+        cv2.imwrite(str(sdir / "coord" / f"{name}.png"), coord)
         lines.append(json.dumps({"id": name, **label}))
     tmp = sdir / "labels.jsonl.tmp"
     tmp.write_text("\n".join(lines) + "\n")

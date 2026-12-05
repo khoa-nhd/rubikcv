@@ -1,5 +1,6 @@
-"""GLSL for the stickerless cube renderer. One program, two modes:
-u_mode 0 = shaded colour (Blinn-Phong + fresnel rim), u_mode 1 = labels (fid + 1, seg, 0, 1)."""
+"""GLSL for the stickerless cube renderer. One program, three modes:
+u_mode 0 = shaded colour (Blinn-Phong + fresnel rim), u_mode 1 = labels (fid + 1, seg, 0, 1),
+u_mode 2 = body coordinates (x, y, z in cube units of edge 2, 1); alpha 0 on hands."""
 
 VERTEX = """
 #version 330
@@ -14,9 +15,11 @@ uniform vec3 u_t;
 uniform mat4 u_P;          // OpenCV camera -> clip (built from K)
 uniform mat3 u_turn;       // rotation of the turning block, cube coords
 uniform float u_moved[26]; // 1 = cubie belongs to the turning block
+uniform mat3 u_cbody;      // mode 2: applied to the rest position of static cubies (turn^T for wide turns)
 
 out vec3 v_cam;
 out vec3 v_nrm;
+out vec3 v_body;
 flat out int v_fid;
 flat out int v_kind;
 
@@ -28,6 +31,9 @@ void main() {
         p = u_turn * p;
         n = u_turn * n;
     }
+    vec3 b = in_pos;
+    if (in_cubie > -0.5 && u_moved[c] < 0.5) b = u_cbody * b;
+    v_body = b * (2.0 / 3.0);   // mesh edge is 3, body coords use edge 2
     vec3 cam = u_R * p + u_t;
     v_cam = cam;
     v_nrm = u_R * n;
@@ -41,6 +47,7 @@ FRAGMENT = """
 #version 330
 in vec3 v_cam;
 in vec3 v_nrm;
+in vec3 v_body;
 flat in int v_fid;
 flat in int v_kind;
 
@@ -68,6 +75,10 @@ void main() {
         else if (v_kind == 0 || ring) seg = 1.0;
         else seg = u_fseg[v_fid];
         f_out = vec4(float(v_fid + 1), seg, 0.0, 1.0);
+        return;
+    }
+    if (u_mode == 2) {
+        f_out = v_kind == 3 ? vec4(0.0) : vec4(v_body, 1.0);
         return;
     }
     vec3 base;

@@ -72,13 +72,14 @@ def test_degrade_runs_on_the_full_frame_before_the_crop(monkeypatch):
     monkeypatch.setattr(ds, "degrade", lambda im, rng: (seen.append(im.shape), real(im, rng))[1])
     c = np.array([[300, 200], [400, 210], [390, 330], [310, 320]] * 2, float)
     fr = SimpleNamespace(image=np.full((480, 640, 3), 90, np.uint8), seg=np.zeros((480, 640), np.uint8),
-                         corners2d=c, corner_visible=np.ones(8, bool), visible=np.ones(54, bool))
+                         corners2d=c, corner_visible=np.ones(8, bool), visible=np.ones(54, bool),
+                         coord=np.full((480, 640, 3), np.nan, np.float32), label_R=np.eye(3), label_t=np.ones(3))
 
     class FakeRenderer:
         def render(self, *a):
             return fr
 
-    monkeypatch.setattr(ds, "sample_scene", lambda rng, bg, wide=False: ([0] * 54, None, None, None, SimpleNamespace(
+    monkeypatch.setattr(ds, "sample_scene", lambda rng, bg, wide=False: ([0] * 54, None, np.eye(3), None, SimpleNamespace(
         blur_angle=None, blur_samples=1)))
-    img, seg, label = ds._render_one(FakeRenderer(), np.random.default_rng(0), [])
-    assert seen == [(480, 640, 3)] and img.shape == (256, 256, 3) and seg.shape == (256, 256)
+    img, seg, coord, label = ds._render_one(FakeRenderer(), np.random.default_rng(0), [])
+    assert seen == [(480, 640, 3)] and img.shape == (256, 256, 3) and seg.shape == (256, 256) and coord.shape == (64, 64, 3)

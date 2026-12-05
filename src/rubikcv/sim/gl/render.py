@@ -25,6 +25,7 @@ BODY_RGB = (0x15, 0x15, 0x15)
 RING_RGB = (40, 40, 44)
 NEAR, FAR = 0.05, 100.0
 CORNER_DEPTH_TOL = 0.3   # a corner is visible if nothing is nearer than this along its pixel
+COORD_TO_MESH = 1.5        # body coords have cube edge 2, the mesh (and Pose.t) edge 3
 _MSAA = 4
 _LAYOUT = ("3f 3f 1f 1f 1f", "in_pos", "in_nrm", "in_fid", "in_cubie", "in_kind")
 
@@ -69,6 +70,9 @@ class GLFrame:
     corners2d: np.ndarray      # (8, 2)
     corner_visible: np.ndarray  # (8,) bool
     visible: np.ndarray        # (54,) bool
+    coord: np.ndarray | None = None    # (H, W, 3) f32 body coords (edge 2), NaN off the cube
+    label_R: np.ndarray | None = None  # (3, 3) body -> camera of the larger rigid part
+    label_t: np.ndarray | None = None  # (3,), in mesh units (project COORD_TO_MESH * coord)
 
 
 def gl_projection(K: np.ndarray, size: tuple[int, int], near: float = NEAR, far: float = FAR) -> np.ndarray:
@@ -165,6 +169,8 @@ class GLRenderer:
         u["u_P"].write(gl_projection(K, self.size).T.astype("f4").tobytes())
         u["u_turn"].write(turn_R.T.astype("f4").tobytes())
         u["u_moved"].write(moved.astype("f4").tobytes())
+        wide = moved.sum() > 13           # the moving block is the larger rigid part
+        u["u_cbody"].write((turn_R if wide else np.eye(3)).astype("f4").tobytes())  # (turn^T) col-major
         cols = np.array([scene.palette[c] for c in state], np.float32) / 255.0
         u["u_fcol"].write(cols.tobytes())
         u["u_fseg"].write(np.array([2 + FACES.index(c) for c in state], np.float32).tobytes())
@@ -227,6 +233,9 @@ class GLRenderer:
                     lab = np.frombuffer(self._label_fbo.read(components=4, dtype="f4"), np.float32)
                     lab = lab.reshape(h, w, 4)[::-1]
                     depth = np.frombuffer(self._label_depth.read(), np.float32).reshape(h, w)[::-1]
+                    self._draw(self._label_fbo, 2, cube_vao, hands)
+                    cd = np.frombuffer(self._label_fbo.read(components=4, dtype="f4"), np.float32)
+                    cd = cd.reshape(h, w, 4)[::-1]
             image = np.clip(acc / n + 0.5, 0, 255).astype(np.uint8)
         finally:
             for vb in hands:
@@ -236,8 +245,11 @@ class GLRenderer:
         seg = np.rint(lab[..., 1]).astype(np.uint8)
         corners2d, cvis = self._corners(label_pose, K, depth)
         visible = self._visible(label_pose, K, label_R, label_moved, fid, scene)
+        coord = np.where(((cd[..., 3] > 0.5) & (seg >= 1))[..., None], cd[..., :3], np.nan).astype(np.float32)
+        wide = label_moved.sum() > 13
         return GLFrame(image=image, seg=seg, facelet_id=fid, corners2d=corners2d,
-                       corner_visible=cvis, visible=visible)
+                       corner_visible=cvis, visible=visible, coord=coord,
+                       label_R=label_pose.R @ label_R if wide else label_pose.R, label_t=label_pose.t)
 
     # -- labels -------------------------------------------------------------------------------
     def _corners(self, pose: Pose, K: np.ndarray, depth: np.ndarray):
