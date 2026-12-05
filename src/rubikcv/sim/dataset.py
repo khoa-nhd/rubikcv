@@ -10,6 +10,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from ..cube.geometry import COORD_TO_MESH  # noqa: F401  (re-exported for label consumers)
 from ..cube.blocks import ALL_BLOCKS, NO_TURN, Block, block_class
 from ..cube.model import ALL_MOVES, SOLVED, apply_moves
 from .degrade import degrade
@@ -30,7 +31,13 @@ COORD_RANGE = 1.05                     # encoded range, cube units (surface at 1
 
 
 def encode_coord(coord: np.ndarray, valid: np.ndarray) -> np.ndarray:
-    """(n, 3) body coords -> uint8; 0 where not valid."""
+    """(n, 3) body coords -> uint8; 0 where not valid. Coords beyond COORD_RANGE (static cubies of wide
+    turns) are invalid, never clipped."""
+    valid = np.asarray(valid, bool)
+    if valid.ndim == np.ndim(coord) - 1:
+        valid = valid[..., None]
+    valid = np.broadcast_to(valid & (np.abs(np.nan_to_num(coord)).max(-1, keepdims=True) <= COORD_RANGE),
+                            np.shape(coord))
     v = np.clip(np.rint((np.nan_to_num(coord) / COORD_RANGE + 1.0) * 127.5), 0, 255).astype(np.uint8)
     v[~valid] = 0
     return v

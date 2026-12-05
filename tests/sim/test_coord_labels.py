@@ -9,7 +9,7 @@ pytest.importorskip("moderngl")
 from rubikcv.cube.blocks import Block, block_rotation  # noqa: E402
 from rubikcv.cube.model import SOLVED, apply_moves  # noqa: E402
 from rubikcv.sim.gl import Capsule, GLRenderer, Scene  # noqa: E402
-from rubikcv.sim.gl.render import COORD_TO_MESH  # noqa: E402
+from rubikcv.cube.geometry import COORD_TO_MESH  # noqa: E402
 from rubikcv.sim.synth import default_K, look_at_pose  # noqa: E402
 
 POSE = look_at_pose((5, 4, 8))
@@ -106,6 +106,42 @@ def test_wide_turn_uses_larger_part(renderer):
     assert _err(fr, lambda p: p, ys, xs).max() < 1.5
 
 
+def test_encode_decode_round_trip_and_out_of_range_is_invalid():
+    from rubikcv.sim.dataset import COORD_RANGE, decode_coord, encode_coord
+    c = np.random.default_rng(0).uniform(-1.0, 1.0, (500, 3))
+    out = decode_coord(encode_coord(c, np.ones(500, bool)))
+    assert np.abs(out - c).max() < COORD_RANGE / 127.5
+    bad = np.array([[1.2, 0.0, 0.0], [0.0, -1.3, 0.5], [0.5, 0.5, 0.5]])
+    enc = encode_coord(bad, np.ones(3, bool))
+    assert (enc[:2] == 0).all() and enc[2].any()
+
+
+def test_wide_turn_labels_never_off_surface(renderer):
+    import rubikcv.sim.dataset as ds
+    M = Block(0, frozenset({0, 1}))
+    fr = renderer.render(STATE, POSE, K, (M, 30.0), Scene(logo=False))
+    cmax = np.abs(np.nan_to_num(fr.coord)).max(-1)
+    assert (cmax > ds.COORD_RANGE).any()                  # the static corners do leave the range
+    valid = np.isfinite(fr.coord).all(-1) & (cmax <= ds.COORD_RANGE)
+    ys, xs = _pixels(valid, 400)
+    assert _err(fr, lambda p: p, ys, xs).max() < 1.5
+
+
+def test_slice_turn_labels_are_rest_positions(renderer):
+    M = Block(0, frozenset({0}))                          # M slice, 8 cubies
+    turn_R = block_rotation(M, 30.0)
+    fr = renderer.render(STATE, POSE, K, (M, 30.0), Scene(logo=False))
+    assert np.allclose(fr.label_R, POSE.R)
+    fin = np.isfinite(fr.coord).all(-1)
+    c = fr.coord.astype(float)
+    ys, xs = _pixels(fin & (np.abs(c[..., 0]) > 0.5), 150)
+    assert len(ys) > 50 and _err(fr, lambda p: p, ys, xs).max() < 1.5
+    ys, xs = _pixels(fin & (np.abs(c[..., 0]) < 0.25), 100)
+    if len(ys) > 20:
+        assert _err(fr, lambda p: p @ turn_R.T, ys, xs).max() < 1.5
+
+
+# last: it creates (and releases) its own GL context, which would invalidate the shared fixture
 def test_dataset_shard_has_coord_png(tmp_path):
     from rubikcv.sim.dataset import decode_coord, write_dataset
     write_dataset(tmp_path, n=3, seed=0, backgrounds_dir=None)
@@ -128,6 +164,6 @@ def test_dataset_shard_has_coord_png(tmp_path):
         err = np.linalg.norm(uv - gt, axis=1)
         if r["block"] == 15:
             assert err.max() < 4.0
-        else:   # the turning block (rest coords) or the clipped static corners of wide turns do not fit
+        else:   # the turning block (rest coords) does not fit
             assert np.median(err) < 4.0
         assert (png[s == 0] == 0).all()

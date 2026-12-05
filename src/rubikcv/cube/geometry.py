@@ -82,3 +82,8 @@ CORNERS = ("UFR", "URB", "UBL", "ULF", "DRF", "DFL", "DLB", "DBR")
 def corner_points() -> np.ndarray:
     """(8,3) cube corner positions in CORNERS order (sign pattern of the faces x 1.5)."""
     return np.array([1.5 * sum(NORMALS[f] for f in name) for name in CORNERS])
+
+
+# Body coords in sim labels use cube edge 2; the mesh, sticker geometry and label pose t use edge 3.
+# mesh_point = COORD_TO_MESH * body_coord. Label `t` is in mesh units.
+COORD_TO_MESH = 1.5

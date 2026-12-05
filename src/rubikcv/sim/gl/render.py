@@ -13,7 +13,7 @@ import moderngl
 import numpy as np
 
 from ...cube.blocks import Block, block_cubie_mask, block_rotation
-from ...cube.geometry import FACES, corner_points, sticker_corners, sticker_normals
+from ...cube.geometry import COORD_TO_MESH, FACES, corner_points, sticker_corners, sticker_normals
 from ...palette import COLORS_BGR
 from ..synth import Pose
 from . import shaders
@@ -25,7 +25,6 @@ BODY_RGB = (0x15, 0x15, 0x15)
 RING_RGB = (40, 40, 44)
 NEAR, FAR = 0.05, 100.0
 CORNER_DEPTH_TOL = 0.3   # a corner is visible if nothing is nearer than this along its pixel
-COORD_TO_MESH = 1.5        # body coords have cube edge 2, the mesh (and Pose.t) edge 3
 _MSAA = 4
 _LAYOUT = ("3f 3f 1f 1f 1f", "in_pos", "in_nrm", "in_fid", "in_cubie", "in_kind")
 
@@ -73,6 +72,11 @@ class GLFrame:
     coord: np.ndarray | None = None    # (H, W, 3) f32 body coords (edge 2), NaN off the cube
     label_R: np.ndarray | None = None  # (3, 3) body -> camera of the larger rigid part
     label_t: np.ndarray | None = None  # (3,), in mesh units (project COORD_TO_MESH * coord)
+
+
+def _is_wide(moved: np.ndarray) -> bool:
+    """The turning block is the larger rigid part (more of the 26 cubies than the static rest)."""
+    return bool(np.sum(moved) > 13)
 
 
 def gl_projection(K: np.ndarray, size: tuple[int, int], near: float = NEAR, far: float = FAR) -> np.ndarray:
@@ -169,7 +173,7 @@ class GLRenderer:
         u["u_P"].write(gl_projection(K, self.size).T.astype("f4").tobytes())
         u["u_turn"].write(turn_R.T.astype("f4").tobytes())
         u["u_moved"].write(moved.astype("f4").tobytes())
-        wide = moved.sum() > 13           # the moving block is the larger rigid part
+        wide = _is_wide(moved)
         u["u_cbody"].write((turn_R if wide else np.eye(3)).astype("f4").tobytes())  # (turn^T) col-major
         cols = np.array([scene.palette[c] for c in state], np.float32) / 255.0
         u["u_fcol"].write(cols.tobytes())
@@ -246,7 +250,7 @@ class GLRenderer:
         corners2d, cvis = self._corners(label_pose, K, depth)
         visible = self._visible(label_pose, K, label_R, label_moved, fid, scene)
         coord = np.where(((cd[..., 3] > 0.5) & (seg >= 1))[..., None], cd[..., :3], np.nan).astype(np.float32)
-        wide = label_moved.sum() > 13
+        wide = _is_wide(label_moved)
         return GLFrame(image=image, seg=seg, facelet_id=fid, corners2d=corners2d,
                        corner_visible=cvis, visible=visible, coord=coord,
                        label_R=label_pose.R @ label_R if wide else label_pose.R, label_t=label_pose.t)
