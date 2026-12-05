@@ -20,17 +20,19 @@ from .palette import COLORS_BGR
 
 SCRAMBLE_MOVES = 10
 COUNTDOWN_S = 3.0
-REDO_WINDOW_S = 3.0
 MIN_REC_S = 3.0
 DONE_S = 2.0
 WINDOW = "rubikcv collect"
 
-INTRO, SCRAMBLE, COUNTDOWN, RECORDING, SOLVE, DONE = (
-    "intro", "scramble", "countdown", "recording", "solve", "done")
+INTRO, SCRAMBLE, COUNTDOWN, RECORDING, CHECK, SOLVE, DONE = (
+    "intro", "scramble", "countdown", "recording", "check", "solve", "done")
 _CLIP_RE = re.compile(r"clip(\d+)\.mp4$")
-HEADER = "Hold WHITE centre on top, GREEN centre facing you, then do these moves"
-RECORD_HINT = "Tilt/move the WHOLE cube, DO NOT turn layers. SPACE: stop & save"
-START_MSG = "Start with a SOLVED cube: WHITE centre on top, GREEN centre facing you. Press SPACE."
+HEADER = "SOLVED cube, WHITE top, GREEN facing you. SPACE: record, then do these moves"
+SCRAMBLE_HINT = "Do the moves above. SPACE when the scramble is finished"
+SHOW_HINT = "Slowly turn the WHOLE cube to show all 6 faces (no layer turns). SPACE: stop"
+CHECK_MSG = "Is your cube exactly like this picture? Check ALL 6 faces."
+SOLVE_MSG = "Solve the cube: WHITE top, GREEN facing you. Then press SPACE."
+START_MSG = "Every clip starts from a SOLVED cube: WHITE centre on top, GREEN centre facing you. Press SPACE."
 
 
 # --- manifest (pure) ----------------------------------------------------------------------
@@ -61,58 +63,58 @@ def make_scramble(state: str, seed: int, count: int = SCRAMBLE_MOVES) -> tuple[s
 
 # --- state machine (pure) -----------------------------------------------------------------
 class Session:
+    """One clip = solved cube -> SPACE -> countdown -> scramble on camera -> SPACE (scramble
+    done) -> show all faces -> SPACE (stop) -> check the picture -> solve -> next scramble.
+
+    Every clip starts from SOLVED, so a mistake never carries into the next clip. The manifest
+    entry records `scrambled_at` (seconds into the clip): from there on the state is known."""
+
     def __init__(self, out: Path, n: int = 0, seconds: float | None = None, seed_fn=None,
                  moves: int = SCRAMBLE_MOVES):
         """n = 0: keep going until quit. seconds = optional maximum clip length."""
         self.out, self.n, self.seconds, self.n_moves = Path(out), n, seconds, moves
         self.seed_fn = seed_fn or (lambda: time.time_ns() % (2**31))
         self.entries = load_manifest(self.out)
-        self.state = self.entries[-1]["state"] if self.entries else SOLVED
-        self.intro = (f"Continuing after {Path(self.entries[-1]['clip']).stem} - the cube should "
-                      "still be as you left it. Press SPACE." if self.entries else START_MSG)
+        self.state = SOLVED
+        self.intro = START_MSG
         self.saved = 0
         self.phase = INTRO
         self.stop_requested = False
         self.quit = False
-        self.last_saved_at = None
-        self.redo = False
-        self.from_solved = False
         self.t0 = 0.0
+        self.scrambled_at: float | None = None
+        self.last: dict | None = None          # the entry shown on the CHECK screen
         self._new_scramble()
 
     def _new_scramble(self) -> None:
         self.seed = int(self.seed_fn())
-        self.moves, self.expected = make_scramble(self.state, self.seed, self.n_moves)
+        self.moves, self.expected = make_scramble(SOLVED, self.seed, self.n_moves)
+        self._new_clip_name()
+
+    def _new_clip_name(self) -> None:
         self.clip = f"clip{next_clip_number(self.out, self.entries):02d}.mp4"
 
     def on_key(self, key: int, now: float) -> None:
         k = chr(key).lower() if 0 <= key < 128 else ""
+        go = k in (" ", "n")
         if k == "q" or key == 27:
             self.quit = True
-        elif self.phase == INTRO:
-            if k in (" ", "n"):
-                self.phase = SCRAMBLE
-        elif self.phase == RECORDING:
-            if k in (" ", "n") and now - self.t0 >= MIN_REC_S:
-                self.stop_requested = True
-        elif self.phase == SCRAMBLE:
-            if k in (" ", "n"):
-                self._start_countdown(now, redo=False)
-            elif k == "x":
-                self.phase = SOLVE
-            elif k == "r" and self.entries and self.last_saved_at is not None \
-                    and now - self.last_saved_at <= REDO_WINDOW_S:
-                self._start_countdown(now, redo=True)
-        elif self.phase == SOLVE and k == " ":
-            self.state, self.from_solved = SOLVED, True
-            self._new_scramble()
+        elif self.phase == INTRO and go:
             self.phase = SCRAMBLE
-
-    def _start_countdown(self, now: float, redo: bool) -> None:
-        self.redo, self.phase, self.t0 = redo, COUNTDOWN, now
-        self.stop_requested = False
-        if redo:
-            self.clip = self.entries[-1]["clip"]
+        elif self.phase == SCRAMBLE and go:
+            self.phase, self.t0, self.stop_requested, self.scrambled_at = COUNTDOWN, now, False, None
+        elif self.phase == RECORDING and go and now - self.t0 >= MIN_REC_S:
+            if self.scrambled_at is None:
+                self.scrambled_at = round(now - self.t0, 2)
+            elif now - self.t0 - self.scrambled_at >= MIN_REC_S:
+                self.stop_requested = True
+        elif self.phase == CHECK:
+            if go:
+                self._after_check(True, now)
+            elif k == "x":
+                self._after_check(False, now)
+        elif self.phase == SOLVE and go:
+            self.phase = SCRAMBLE
 
     def tick(self, now: float) -> None:
         if self.phase == COUNTDOWN and now - self.t0 >= COUNTDOWN_S:
@@ -123,30 +125,35 @@ class Session:
             self.stop_requested or (self.seconds is not None and now - self.t0 >= self.seconds))
 
     def finish_clip(self, now: float) -> dict:
-        """Commit the clip that just finished recording to the manifest and move on."""
+        """Commit the clip that just finished recording; show it on the CHECK screen."""
         seconds = round(max(0.0, now - self.t0), 2)
-        if self.redo:
-            old = self.entries[-1]
-            entry = {**old, "seconds": seconds}
-            self.entries[-1] = entry
-            self.state = entry["state"]
-        else:
-            entry = {"clip": self.clip, "state": self.expected, "moves": self.moves,
-                     "seconds": seconds}
-            if self.from_solved:
-                entry["from_solved"] = True
-            self.entries.append(entry)
-            self.state, self.saved = self.expected, self.saved + 1
-        self.from_solved = False
+        at = self.scrambled_at if self.scrambled_at is not None else seconds
+        entry = {"clip": self.clip, "state": self.expected, "moves": self.moves,
+                 "from_solved": True, "scrambled_at": at, "seconds": seconds}
+        self.entries.append(entry)
+        self.saved += 1
         self.stop_requested = False
         write_manifest(self.out, self.entries)
-        self.last_saved_at = now
-        if self.n and self.saved >= self.n:
-            self.phase, self.t0 = DONE, now
-        else:
-            self._new_scramble()
-            self.phase = SCRAMBLE
+        self.last, self.phase, self.t0 = entry, CHECK, now
         return entry
+
+    def _after_check(self, keep: bool, now: float) -> None:
+        """SPACE keeps the clip and draws a new scramble; X deletes it and repeats the same
+        scramble. Either way the cube goes back to SOLVED first."""
+        if not keep:
+            self.entries = [e for e in self.entries if e is not self.last]
+            write_manifest(self.out, self.entries)
+            (self.out / self.last["clip"]).unlink(missing_ok=True)
+            self.saved -= 1
+        self.last = None
+        if keep and self.n and self.saved >= self.n:
+            self.phase, self.t0 = DONE, now
+            return
+        if keep:
+            self._new_scramble()
+        else:
+            self._new_clip_name()
+        self.phase = SOLVE
 
 
 # --- drawing ------------------------------------------------------------------------------
@@ -229,21 +236,28 @@ def render(frame: np.ndarray, s: Session, now: float) -> np.ndarray:
         for i, ln in enumerate(_lines(s.intro, w - 24, 0.7)):
             _put(img, ln, (12, 40 + 30 * i), 0.7, (0, 220, 255), 2)
         _nets(img, s.state, 40 + 30 * len(_lines(s.intro, w - 24, 0.7)) + 10, 22)
-        _put(img, "SPACE/N: continue   Q: quit", (12, h - 14), 0.5, (200, 255, 200))
+        _put(img, "SPACE: continue   Q: quit", (12, h - 14), 0.5, (200, 255, 200))
     elif s.phase == SCRAMBLE:
         _put(img, f"{_count(s)}   ({s.clip})", (12, 26), 0.6, (200, 200, 200))
         _put(img, HEADER, (12, 54), 0.5, (0, 220, 255))
         _panel(img, s, 90, 1.0, _cross_x(w, 14) - 28)
         _cross(img, s.expected, _cross_x(w, 14), 70, 14, True)
-        _put(img, "Check ALL 6 faces against this picture before SPACE", (12, h - 44), 0.5,
-             (0, 220, 255))
-        keys = "SPACE/N: next   X: I made a mistake   Q: quit"
-        if s.last_saved_at is not None and now - s.last_saved_at <= REDO_WINDOW_S:
-            keys += "   R: re-record last"
-        _put(img, keys, (12, h - 14), 0.5, (200, 255, 200))
+        _put(img, "SPACE: start recording   Q: quit", (12, h - 14), 0.5, (200, 255, 200))
+    elif s.phase == CHECK:
+        e = s.last
+        _put(img, f"Saved {e['clip']}", (12, 26), 0.6, (200, 200, 200))
+        y = 56
+        for ln in _lines(CHECK_MSG, _cross_x(w, 14) - 28, 0.6):
+            _put(img, ln, (12, y), 0.6, (0, 220, 255), 2)
+            y += 26
+        _panel(img, s, y + 14, 0.7, _cross_x(w, 14) - 28)
+        _cross(img, e["state"], _cross_x(w, 14), 70, 14, True)
+        _put(img, "SPACE: yes, keep it   X: no, delete this clip   Q: quit", (12, h - 14), 0.5,
+             (200, 255, 200))
     elif s.phase == SOLVE:
-        _put(img, "Solve the cube (white top, green front), then press SPACE", (12, 40), 0.7,
-             (0, 220, 255), 2)
+        for i, ln in enumerate(_lines(SOLVE_MSG, w - 24, 0.7)):
+            _put(img, ln, (12, 40 + 30 * i), 0.7, (0, 220, 255), 2)
+        _nets(img, SOLVED, 120, 22)
     elif s.phase in (COUNTDOWN, RECORDING):
         if s.phase == COUNTDOWN:
             left = max(0, int(np.ceil(COUNTDOWN_S - (now - s.t0))))
@@ -251,15 +265,15 @@ def render(frame: np.ndarray, s: Session, now: float) -> np.ndarray:
         else:
             el = now - s.t0
             cv2.rectangle(img, (0, 0), (w, 36), (0, 0, 200), -1)
-            txt = f"REC  {el:4.1f} s"
+            step = "1/2 scramble" if s.scrambled_at is None else "2/2 show all faces"
+            txt = f"REC  {el:4.1f} s   {step}"
             if s.seconds is not None:
-                txt += f" / {s.seconds:g} s"
-            if el < MIN_REC_S:
-                txt += "   (min 3 s)"
+                txt += f"   (max {s.seconds:g} s)"
             _put(img, txt, (10, 26), 0.8, (255, 255, 255), 2)
         _panel(img, s, 66, 0.6, _cross_x(w, 9) - 28)
         _cross(img, s.expected, _cross_x(w, 9), 42, 9, False)
-        _put(img, RECORD_HINT, (12, h - 14), 0.55, (0, 255, 255), 2)
+        hint = SCRAMBLE_HINT if s.scrambled_at is None else SHOW_HINT
+        _put(img, hint, (12, h - 14), 0.55, (0, 255, 255), 2)
     elif s.phase == DONE:
         _put(img, f"Done - {s.saved} clips saved", (12, h // 2), 1.2, (0, 255, 0), 2)
     return img

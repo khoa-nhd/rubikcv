@@ -104,3 +104,11 @@ def test_pose_failure_counts_as_wrong(clip):
     rep = evaluate_clips(clip[0], _fake(clip, no_pose=True), every=1)
     assert rep.found_rate == 1 and rep.pose_rate == 0
     assert rep.colour_acc_strict == 0.0 or np.isnan(rep.colour_acc_strict)
+
+
+def test_frames_before_scrambled_at_are_skipped(clip):
+    from rubikcv.eval.known_state import _frames
+    video = clip[0].parent / "clip01.mp4"                       # 4 frames at 10 fps
+    assert [i for i, _ in _frames(video, 1)] == [0, 1, 2, 3]
+    assert [i for i, _ in _frames(video, 1, 0.2)] == [2, 3]
+    assert [i for i, _ in _frames(video, 2, 0.1)] == [1, 3]

@@ -1,7 +1,8 @@
 """Label-free evaluation on clips whose cube state is known (`rubikcv collect` writes them).
 
 Every clip shows one known state and no layer turns, so the facelet colours are known for every
-frame.  Each Nth frame goes through the model end to end; a wrong pose gives wrong colours and so
+frame. A clip whose entry has `scrambled_at` (seconds) is scored only from that time on: before it
+the cube is still being scrambled.  Each Nth frame goes through the model end to end; a wrong pose gives wrong colours and so
 counts as an error (strict).
 
 Acquisition per frame (two passes):
@@ -105,14 +106,17 @@ def _blurred(img: np.ndarray, box) -> bool:
     return float(cv2.Laplacian(cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY), cv2.CV_64F).var()) < BLUR_LAPLACIAN_VAR
 
 
-def _frames(path: Path, every: int):
+def _frames(path: Path, every: int, from_s: float = 0.0):
+    """Every `every`-th frame from `from_s` seconds on (earlier frames are only grabbed)."""
+    from ..cli import _sane_fps
     cap = cv2.VideoCapture(str(path))
     if not cap.isOpened():
         raise FileNotFoundError(f"cannot open video {path}")
     try:
+        first = int(np.ceil(from_s * _sane_fps(cap.get(cv2.CAP_PROP_FPS)))) if from_s > 0 else 0
         i = 0
         while True:
-            if i % every:
+            if i < first or (i - first) % every:
                 if not cap.grab():
                     return
             else:
@@ -153,7 +157,7 @@ def evaluate_clips(manifest_path, perceiver, every: int = 5, K=None,
         prev_box = None
         pose_vis: list[int] = []
         ch = clip_hit.setdefault(name, [0, 0])
-        for fi, img in _frames(manifest_path.parent / name, every):
+        for fi, img in _frames(manifest_path.parent / name, every, float(e.get("scrambled_at", 0.0))):
             h, w = img.shape[:2]
             if K is not None:
                 Kc = np.asarray(K, float)
