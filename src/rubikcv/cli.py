@@ -97,6 +97,11 @@ def build_parser() -> argparse.ArgumentParser:
     ek.add_argument("--every", type=int, default=5, help="evaluate every Nth frame")
     ek.add_argument("--worst", default=None, help="folder to save the 10 worst frames as images")
 
+    es = sub.add_parser("eval-synth", help="pose metrics of the perception model on synthetic crops")
+    es.add_argument("data", help="synthetic dataset root (shardNNNN/ with R, t, K labels)")
+    es.add_argument("--model", required=True, help="perception ONNX file")
+    es.add_argument("--n", type=int, default=500, help="last N samples of the last shard")
+
     sd = sub.add_parser("synth-dataset", help="render a labelled synthetic training set (needs the render extra)")
     sd.add_argument("out")
     sd.add_argument("--n", type=int, default=100000)
@@ -460,6 +465,17 @@ def cmd_eval_known(a) -> None:
     print(format_gate(gate(rep)))
 
 
+def cmd_eval_synth(a) -> None:
+    from .eval.synth_pose import evaluate_synth
+    from .vision.perceive import Perceiver
+    if a.n < 1:
+        raise SystemExit("--n must be at least 1")
+    try:
+        print(evaluate_synth(a.data, Perceiver(Path(a.model)), a.n))
+    except (FileNotFoundError, ValueError) as e:
+        raise SystemExit(str(e))
+
+
 def cmd_synth_dataset(a) -> None:
     from .sim.dataset import write_dataset
     write_dataset(Path(a.out), a.n, a.seed, Path(a.backgrounds) if a.backgrounds else None,
@@ -471,6 +487,7 @@ def main(argv=None) -> None:
     {"run": cmd_run, "calibrate": cmd_calibrate, "replay": cmd_replay,
      "record": cmd_record, "collect": cmd_collect, "eval": cmd_eval, "scramble": cmd_scramble,
      "label": cmd_label, "eval-perception": cmd_eval_perception, "eval-known": cmd_eval_known,
+     "eval-synth": cmd_eval_synth,
      "synth-dataset": cmd_synth_dataset}[a.command](a)
 
 

@@ -7,9 +7,13 @@ counts as an error (strict).
 
 Acquisition per frame (two passes):
 * pass 1 runs the perceiver on the centred square box covering the whole frame;
-* with >= MIN_CORNERS non-NaN corners the box is their bounding square x BOX_SCALE (`_box` of
-  eval/perception.py) and pass 2 runs on it; otherwise the previous frame's box is reused (same
-  clip); with no box at all the frame is "not found".
+* dense models (`perceiver.dense`): pass 2 runs on `box_from_pose(prev_pose)` (the previous frame's
+  pose, same clip), else `box_from_seg(pass 1)`, else the pass-1 pose's box; `prev` is passed to `run`
+  for identity continuity;
+* corner-only models: with >= MIN_CORNERS non-NaN corners the box is their bounding square x
+  BOX_SCALE (`_box` of eval/perception.py) and pass 2 runs on it; otherwise the previous frame's box
+  is reused (same clip);
+* with no box at all the frame is "not found".
 Colours: argmax of `facelet_probs(p, p.pose, K, None)`; NaN rows are unknown.
 
 Definitions:
@@ -34,6 +38,7 @@ import numpy as np
 from ..cube.geometry import FACES
 from ..label.core import visible_facelets
 from ..sim.synth import Pose
+from ..vision.dense_pose import box_from_pose, box_from_seg
 from ..vision.perceive import facelet_probs
 from .perception import BLUR_LAPLACIAN_VAR, N_WORST, _box, _draw_worst
 
@@ -59,6 +64,7 @@ class KnownStateReport:
     confusion: np.ndarray = field(default_factory=lambda: np.zeros((6, 6), int))
     ms_p50: float = float("nan")
     ms_p95: float = float("nan")
+    pose_sources: dict = field(default_factory=dict)  # pose_source -> number of pass-2 frames
 
     def __str__(self) -> str:
         lines = [f"frames                {self.n_frames}   found {self.found_rate:.2%}   pose {self.pose_rate:.2%}",
@@ -67,6 +73,7 @@ class KnownStateReport:
                  f"colour acc            {self.colour_acc:.2%}   strict {self.colour_acc_strict:.2%}",
                  f"  still               {self.colour_acc_still:.2%}   strict {self.colour_acc_still_strict:.2%}",
                  f"  blurred             {self.colour_acc_blurred:.2%}   strict {self.colour_acc_blurred_strict:.2%}",
+                 f"pose source          {dict(self.pose_sources)}",
                  f"latency p50 / p95     {self.ms_p50:.1f} / {self.ms_p95:.1f} ms",
                  "per clip colour acc"]
         lines += [f"  {c:<16} {a:.2%}" for c, a in self.per_clip.items()]
@@ -149,12 +156,13 @@ def evaluate_clips(manifest_path, perceiver, every: int = 5, K=None,
     ms: list[float] = []
     worst: list[tuple[float, str, int, np.ndarray]] = []
     Ks: dict = {}
+    sources: dict[str, int] = {}
     failed: list[tuple[str, str]] = []             # found frames without a pose
     clip_vis: dict[str, list[int]] = {}
     for e in entries:
         name, state = e["clip"], e["state"]
         true_idx = np.array([FACES.index(c) for c in state])
-        prev_box = None
+        prev_box = prev_pose = None
         pose_vis: list[int] = []
         ch = clip_hit.setdefault(name, [0, 0])
         for fi, img in _frames(manifest_path.parent / name, every, float(e.get("scrambled_at", 0.0))):
@@ -166,20 +174,32 @@ def evaluate_clips(manifest_path, perceiver, every: int = 5, K=None,
                 if Kc is None:
                     Kc = Ks[(w, h)] = np.asarray(_intrinsics((w, h)).K, float)
             n_frames += 1
-            p1 = perceiver.run(img, _full_box(w, h), Kc)
+            dense = bool(getattr(perceiver, "dense", False))
+            p1 = perceiver.run(img, _full_box(w, h), Kc, prev=prev_pose)
             t = float(p1.ms)
             box = prev_box
-            if int((~np.isnan(p1.corners[:, 0])).sum()) >= MIN_CORNERS:
+            if dense:
+                b = box_from_pose(prev_pose, Kc) if prev_pose is not None else None
+                if b is None:
+                    b = box_from_seg(p1)
+                if b is None and p1.pose is not None:
+                    b = box_from_pose(p1.pose, Kc)
+                box = b or prev_box
+            elif int((~np.isnan(p1.corners[:, 0])).sum()) >= MIN_CORNERS:
                 box = _box(p1.corners[~np.isnan(p1.corners[:, 0])])
             if box is None:
                 ms.append(t)
                 continue
             n_found += 1
-            p = perceiver.run(img, box, Kc)
+            p = perceiver.run(img, box, Kc, prev=prev_pose)
             t += float(p.ms)
             ms.append(t)
+            sources[p.pose_source] = sources.get(p.pose_source, 0) + 1
             ok2 = ~np.isnan(p.corners[:, 0])
             prev_box = _box(p.corners[ok2]) if ok2.sum() >= MIN_CORNERS else box
+            if dense:
+                prev_pose = p.pose
+                prev_box = (box_from_pose(p.pose, Kc) if p.pose is not None else None) or box
             key = "blurred" if _blurred(img, box) else "still"
             n_by[key] += 1
             if p.pose is None:
@@ -235,7 +255,8 @@ def evaluate_clips(manifest_path, perceiver, every: int = 5, K=None,
         n_still=n_by["still"], n_blurred=n_by["blurred"],
         mean_visible_per_frame=_rate(vis_total, n_pose),
         per_clip={c: _rate(*v) for c, v in clip_hit.items()}, confusion=confusion,
-        ms_p50=float(np.percentile(ms_a, 50)), ms_p95=float(np.percentile(ms_a, 95)))
+        ms_p50=float(np.percentile(ms_a, 50)), ms_p95=float(np.percentile(ms_a, 95)),
+        pose_sources=sources)
 
 
 

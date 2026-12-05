@@ -19,7 +19,7 @@ class Fake:
     def add(self, img, fr, pose):
         self.by_frame[hash(img.tobytes())] = (fr, pose)
 
-    def run(self, frame_bgr, box, K):
+    def run(self, frame_bgr, box, K, prev=None, state=None):
         fr, pose = self.by_frame[hash(frame_bgr.tobytes())]
         x0, y0, x1, y1 = box
         k = 256 / (0.5 * ((x1 - x0) + (y1 - y0)))
@@ -112,3 +112,28 @@ def test_frames_before_scrambled_at_are_skipped(clip):
     assert [i for i, _ in _frames(video, 1)] == [0, 1, 2, 3]
     assert [i for i, _ in _frames(video, 1, 0.2)] == [2, 3]
     assert [i for i, _ in _frames(video, 2, 0.1)] == [1, 3]
+
+
+class SeqFake(Fake):
+    """Records `prev` per call; reports dense pose_source when `dense`."""
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.dense, self.prevs = True, []
+
+    def run(self, frame_bgr, box, K, prev=None, state=None):
+        self.prevs.append(prev)
+        p = super().run(frame_bgr, box, K)
+        p.pose_source = "dense" if p.pose is not None else "none"
+        return p
+
+
+def test_box_from_prev_pose_used(clip):
+    f = _fake(clip, no_corners=True)
+    f.__class__ = SeqFake
+    f.dense, f.prevs = True, []
+    rep = evaluate_clips(clip[0], f, every=1)
+    assert rep.found_rate == 1 and rep.pose_rate == 1          # box came from seg, not corners
+    assert f.prevs[0] is None and all(p is not None for p in f.prevs[2:])
+    assert rep.pose_sources == {"dense": 4}
+    assert "dense" in str(rep)

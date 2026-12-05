@@ -59,6 +59,11 @@ class Perceiver:
         self._names = [o.name for o in self._sess.get_outputs()]
         self._in = self._sess.get_inputs()[0].name
 
+    @property
+    def dense(self) -> bool:
+        """True when the model has the coord/conf heads (dense pose available)."""
+        return "coord" in self._names and "conf" in self._names
+
     def _infer(self, x: np.ndarray) -> dict[str, np.ndarray]:
         return dict(zip(self._names, self._sess.run(None, {self._in: x})))
 
