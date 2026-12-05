@@ -18,7 +18,7 @@ from .cube.model import SOLVED, apply_moves
 from .label.core import scramble
 from .palette import COLORS_BGR
 
-SCRAMBLE_MOVES = 10
+SCRAMBLE_MOVES = 20
 COUNTDOWN_S = 3.0
 MIN_REC_S = 3.0
 DONE_S = 2.0

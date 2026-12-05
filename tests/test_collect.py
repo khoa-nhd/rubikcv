@@ -214,4 +214,4 @@ def test_moves_option_sets_scramble_length(tmp_path):
     assert len(s.moves.split()) == 4 and s.moves == " ".join(scramble(5)[0].split()[:4])
     assert s.expected == apply_moves(SOLVED, s.moves)
     from rubikcv.cli import build_parser
-    assert build_parser().parse_args(["collect"]).moves == 10
+    assert build_parser().parse_args(["collect"]).moves == 20

@@ -67,7 +67,7 @@ def build_parser() -> argparse.ArgumentParser:
     col.add_argument("--seconds", type=float, default=None,
                      help="optional maximum clip length (default: stop with SPACE)")
     col.add_argument("--camera", type=int, default=0)
-    col.add_argument("--moves", type=int, default=10, help="moves per scramble (1-25)")
+    col.add_argument("--moves", type=int, default=20, help="moves per scramble (1-25)")
 
     ev = sub.add_parser("eval", help="score recognised moves on a recorded clip against hand labels")
     ev.add_argument("video")
