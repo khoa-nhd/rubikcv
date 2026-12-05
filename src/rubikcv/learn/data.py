@@ -162,7 +162,7 @@ def symmetric_coord_loss(pred: torch.Tensor, conf: torch.Tensor, target: torch.T
     rotations g, then averaged over the images whose mask is non-empty (an empty mask contributes 0).
 
     pred, target (B, 3, H, W); conf s (B, 1, H, W); mask (B, H, W)."""
-    pred, s, target, mask = pred.float(), conf.float(), target.float(), mask.float()
+    pred, s, target, mask = pred.float(), conf.float().clamp(-8.0, 8.0), target.float(), mask.float()
     G = _ROT.to(pred.device)
     rot = torch.einsum("gij,bjhw->bgihw", G, target)                       # (B, 24, 3, H, W)
     l1 = (pred[:, None] - rot).abs().sum(2)                                # (B, 24, H, W)
