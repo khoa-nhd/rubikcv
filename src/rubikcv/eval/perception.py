@@ -30,11 +30,11 @@ import numpy as np
 from ..cube.geometry import CORNERS, FACES, sticker_centers
 from ..label.core import visible_facelets
 from ..sim.synth import Pose
+from ..vision.dense_pose import BOX_SCALE
 from ..vision.perceive import CROP, facelet_probs
 
 BLUR_LAPLACIAN_VAR = 100.0
 POSE_FAIL_DEG = 10.0
-BOX_SCALE = 1.35
 N_WORST = 10
 _BGR = {"U": (255, 255, 255), "R": (0, 0, 220), "F": (0, 160, 0),
         "D": (0, 220, 220), "L": (0, 128, 255), "B": (220, 80, 0)}

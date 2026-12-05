@@ -73,7 +73,7 @@ def test_crop_from_a_1280x720_frame_gives_the_same_pose():
         crop_xy = (uv - np.array(box[:2])) * 256 / side
         frame = np.zeros((int(480 * scale), int(640 * scale), 3), np.uint8)
         p = oracle(crop_xy).run(frame, box, K)
-        assert p.pose is not None
+        assert p.pose is not None and p.pose_source == "corners" and p.inliers == 0
         res.append(p.pose)
     assert rot_err_deg(res[0].R, res[1].R) < 0.5
     assert rot_err_deg(res[0].R, pose.R) < 0.5

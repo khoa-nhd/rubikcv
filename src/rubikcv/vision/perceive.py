@@ -32,6 +32,8 @@ class Perception:
     angle: float               # degrees in (-45, 45]: a turning layer is 90-degree symmetric, so the
                                # net only sees the angle modulo 90 (0.0 when block is 15)
     ms: float
+    pose_source: str = "corners"   # "dense" (coord head + PnP-RANSAC), "corners" or "none"
+    inliers: int = 0               # dense RANSAC inliers (0 on the corners path)
 
 
 def _sigmoid(x):
@@ -60,8 +62,13 @@ class Perceiver:
     def _infer(self, x: np.ndarray) -> dict[str, np.ndarray]:
         return dict(zip(self._names, self._sess.run(None, {self._in: x})))
 
-    def run(self, frame_bgr: np.ndarray, box: tuple[float, float, float, float], K: np.ndarray) -> Perception:
-        """`box` = (x0, y0, x1, y1), a square crop in frame px; `K` the full-frame intrinsics."""
+    def run(self, frame_bgr: np.ndarray, box: tuple[float, float, float, float], K: np.ndarray,
+            prev: Pose | None = None, state: str | None = None) -> Perception:
+        """`box` = (x0, y0, x1, y1), a square crop in frame px; `K` the full-frame intrinsics.
+
+        With a `coord` output the pose comes from dense PnP-RANSAC and the colour/continuity identity
+        choice (`prev` = last pose, `state` = known 54-facelet state); otherwise, or when the dense
+        solve is rejected, from the corner heatmaps."""
         t0 = time.perf_counter()
         x0, y0, x1, y1 = (float(v) for v in box)
         side = 0.5 * ((x1 - x0) + (y1 - y0))
@@ -88,27 +95,44 @@ class Perceiver:
         ok = ~np.isnan(corners[:, 0])
         if ok.any():
             corners[ok] = corners[ok] @ crop_to_frame[:2, :2].T + crop_to_frame[:2, 2]
-        try:
-            pose = pose_from_corners({CORNERS[c]: tuple(corners[c]) for c in np.flatnonzero(ok)},
-                                     np.asarray(K, float))
-        except cv2.error:                       # degenerate (e.g. coincident) corner set
-            pose = None
+        seg_prob = _softmax(out["seg"][0], 0)
         bp = _softmax(out["block"][0].astype(np.float64), 0)
         block = int(bp.argmax())
         s, c_ = (float(v) for v in out["angle"][0])
         angle = 0.0 if block == NO_TURN else float(np.degrees(np.arctan2(s, c_)) / 4.0)
-        return Perception(corners=corners, pose=pose, seg_prob=_softmax(out["seg"][0], 0),
-                          crop_to_frame=crop_to_frame, block=block, block_prob=float(bp[block]),
-                          angle=angle, ms=(time.perf_counter() - t0) * 1000.0)
+        p = Perception(corners=corners, pose=None, seg_prob=seg_prob, crop_to_frame=crop_to_frame,
+                       block=block, block_prob=float(bp[block]), angle=angle, ms=0.0, pose_source="none")
+        K = np.asarray(K, float)
+        if "coord" in out and "conf" in out:
+            from .dense_pose import choose_identity, solve_dense
+            pose_sym, p.inliers = solve_dense(out["coord"][0], out["conf"][0], seg_prob, crop_to_frame, K)
+            if pose_sym is not None:
+                p.pose = choose_identity(p, pose_sym, K, prev, state)
+                p.pose_source = "dense"
+        if p.pose is None:
+            p.pose = self._corner_pose(corners, ok, K)
+            if p.pose is not None:
+                p.pose_source = "corners"
+        p.ms = (time.perf_counter() - t0) * 1000.0
+        return p
+
+    @staticmethod
+    def _corner_pose(corners: np.ndarray, ok: np.ndarray, K: np.ndarray) -> Pose | None:
+        try:
+            return pose_from_corners({CORNERS[c]: tuple(corners[c]) for c in np.flatnonzero(ok)},
+                                     K)
+        except cv2.error:                       # degenerate (e.g. coincident) corner set
+            return None
 
 
 def facelet_probs(p: Perception, pose: Pose, K: np.ndarray,
-                  turn: tuple[Block, float] | None) -> np.ndarray:
+                  turn: tuple[Block, float] | None, rows: np.ndarray | None = None) -> np.ndarray:
     """(54, 6) colour probabilities in URFDLB order from the segmentation, NaN rows = unknown.
 
     Each facelet's central 60% quad is projected (with the turning block rotated by `turn`) into
     the 64x64 seg grid; the class 2..7 probabilities are averaged inside it and renormalised.
-    A facelet facing away, not entirely inside the crop, or with mean P(class 0 or 1) > 0.5 is NaN."""
+    A facelet facing away, not entirely inside the crop, or with mean P(class 0 or 1) > 0.5 is NaN.
+    `rows` restricts the work to those facelet indices (the others stay NaN)."""
     out = np.full((54, 6), np.nan)
     R_t = np.eye(3)
     moved = np.zeros(54, bool)
@@ -126,6 +150,8 @@ def facelet_probs(p: Perception, pose: Pose, K: np.ndarray,
         quads = np.where(moved[:, None, None], quads @ R_t.T, quads)
     cam_center = -pose.R.T @ pose.t
     facing = (nor * (cen - cam_center)).sum(axis=1) < 0
+    if rows is not None:
+        facing &= np.isin(np.arange(54), rows)
     frame_to_crop = np.linalg.inv(p.crop_to_frame)
     K = np.asarray(K, float)
     for i in np.flatnonzero(facing):
