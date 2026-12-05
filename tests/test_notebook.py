@@ -82,3 +82,23 @@ def test_find_input_locates_datasets_under_any_mount_path(tmp_path):
     (root / "datasets" / "someuser" / "z").mkdir()
     (root / "datasets" / "someuser" / "z" / "rubikcv-src.zip").write_bytes(b"")
     assert g["find_input"]("src", str(root)).endswith("rubikcv-src.zip")
+
+
+def test_find_input_prefers_the_highest_synth_version(tmp_path):
+    g = {}
+    exec(_cells()[0], g)
+    root = tmp_path / "input"
+    for n in (2, 10, 3):
+        (root / f"d{n}" / f"synth-v{n}" / "shard0000").mkdir(parents=True)
+        (root / f"d{n}" / f"synth-v{n}" / "shard0000" / "labels.jsonl").write_text("{}\n")
+    assert g["find_input"]("data", str(root)).endswith("synth-v10")
+    for n in (2, 10, 3):
+        (root / f"z{n}").mkdir()
+        (root / f"z{n}" / f"synth-v{n}.zip").write_bytes(b"")
+    assert g["find_input"]("data", str(root)).endswith("synth-v10.zip")
+
+
+def test_notebook_trains_exports_then_evaluates_on_synth():
+    cells = _cells()
+    assert "train.main" in cells[3] and "--resume" in cells[3]
+    assert "eval-synth" in cells[4] and "perception-m1.onnx" in cells[4]

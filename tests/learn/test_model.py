@@ -104,6 +104,14 @@ def test_train_main_smoke_and_resume(tmp_path, capsys):
     assert torch.load(out / "last.pt", weights_only=False)["epoch"] == 1
 
 
+def test_train_main_max_steps_caps_each_epoch(tmp_path, capsys):
+    from rubikcv.learn.train import main
+    main(["--data", str(_tiny_set(tmp_path)), "--out", str(tmp_path / "o"), "--batch", "2", "--workers", "0",
+          "--no-pretrained", "--epochs", "1", "--val-frac", "0.25", "--max-steps", "1"])
+    out = capsys.readouterr().out
+    assert "epoch 0" in out and (tmp_path / "o" / "perception-m1.onnx").exists()
+
+
 def test_train_main_rejects_too_small_a_train_set(tmp_path):
     from rubikcv.learn.train import main
     with pytest.raises(ValueError, match="fewer than batch"):

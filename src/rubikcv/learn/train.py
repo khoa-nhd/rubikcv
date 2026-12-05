@@ -57,6 +57,7 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--val-frac", type=float, default=0.02)
     ap.add_argument("--limit", type=int, default=0, help="use only the first N samples (debug)")
+    ap.add_argument("--max-steps", type=int, default=0, help="stop each epoch after N steps (smoke runs)")
     ap.add_argument("--no-pretrained", action="store_true")
     ap.add_argument("--resume", action="store_true", help="continue from OUT/last.pt if present")
     a = ap.parse_args(argv)
@@ -100,8 +101,10 @@ def main(argv: list[str] | None = None) -> None:
             sched.step()
             if (i + 1) % 50 == 0:
                 print(f"ep {ep} it {i + 1}/{len(tl)} loss {run / (i + 1):.4f}", flush=True)
+            if a.max_steps and i + 1 >= a.max_steps:
+                break
         val = evaluate(model, vl, dev, amp)
-        print(f"epoch {ep} train {run / max(len(tl), 1):.4f} val {val:.4f} ({time.time() - t0:.0f}s)", flush=True)
+        print(f"epoch {ep} train {run / max(min(len(tl), a.max_steps or len(tl)), 1):.4f} val {val:.4f} ({time.time() - t0:.0f}s)", flush=True)
         if val < best:
             best = val
             torch.save({"model": model.state_dict()}, a.out / "best.pt")
