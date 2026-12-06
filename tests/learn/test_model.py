@@ -112,6 +112,19 @@ def test_train_main_max_steps_caps_each_epoch(tmp_path, capsys):
     assert "epoch 0" in out and (tmp_path / "o" / "perception-m1.onnx").exists()
 
 
+def test_time_budget_stops_before_an_epoch_that_would_overrun_and_still_exports(tmp_path, capsys):
+    from rubikcv.learn.train import main
+    out = tmp_path / "o"
+    main(["--data", str(_tiny_set(tmp_path)), "--out", str(out), "--batch", "2", "--workers", "0",
+          "--no-pretrained", "--holdout-tail", "0", "--epochs", "3", "--val-frac", "0.25",
+          "--max-steps", "1", "--time-budget", "1e-9"])
+    text = capsys.readouterr().out
+    assert "epoch 0" in text and "epoch 1 " not in text          # the first epoch always runs
+    assert "time budget" in text and "stopping before epoch 1" in text
+    assert torch.load(out / "last.pt", weights_only=False)["epoch"] == 0
+    assert (out / "perception-m1.onnx").exists()
+
+
 def test_train_main_rejects_too_small_a_train_set(tmp_path):
     from rubikcv.learn.train import main
     with pytest.raises(ValueError, match="fewer than batch"):

@@ -81,6 +81,8 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--max-steps", type=int, default=0, help="stop each epoch after N steps (smoke runs)")
     ap.add_argument("--no-pretrained", action="store_true")
     ap.add_argument("--resume", action="store_true", help="continue from OUT/last.pt if present")
+    ap.add_argument("--time-budget", type=float, default=0.0,
+                    help="hours: start no epoch that would end after this (0 = no limit); export still runs")
     a = ap.parse_args(argv)
 
     dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -112,7 +114,11 @@ def main(argv: list[str] | None = None) -> None:
         epoch0, best = ck["epoch"] + 1, ck["best"]
         print(f"resumed from epoch {ck['epoch']}", flush=True)
 
+    start, longest = time.time(), 0.0
     for ep in range(epoch0, a.epochs):
+        if a.time_budget > 0 and ep > epoch0 and                 time.time() - start + longest > a.time_budget * 3600:
+            print(f"time budget {a.time_budget:g} h reached: stopping before epoch {ep}", flush=True)
+            break
         t0, run = time.time(), 0.0
         for i, batch in enumerate(tl):
             run += train_step(model, opt, batch, scaler, amp)
@@ -130,6 +136,7 @@ def main(argv: list[str] | None = None) -> None:
         torch.save({"model": model.state_dict(), "opt": opt.state_dict(), "sched": sched.state_dict(),
                     "scaler": scaler.state_dict(), "epoch": ep, "best": best}, tmp)
         tmp.replace(last)
+        longest = max(longest, time.time() - t0)
     if (a.out / "best.pt").exists():
         try:
             export_onnx(a.out / "best.pt", a.out / "perception-m1.onnx")
