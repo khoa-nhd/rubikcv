@@ -38,6 +38,7 @@ OUT = 64
 STRIDE = CROP // OUT
 SIGMA = 1.5
 NO_TURN = 15
+IGNORE = 255          # seg label of unlabelled pixels (pseudo-labelled real crops)
 # rubikcv.cube.blocks layer-set order: {1}, {-1}, {0}, {0,1}, {-1,0}
 _SET_OUTER_POS, _SET_OUTER_NEG, _SET_SLICE, _SET_WIDE_POS, _SET_WIDE_NEG = range(5)
 _ROT = torch.from_numpy(np.array(CUBE_ROTATIONS, np.float32))          # (24, 3, 3)
@@ -45,10 +46,14 @@ LOSS_WEIGHTS = {"heat": 1.0, "vis": 0.5, "seg": 1.0, "block": 0.5, "angle": 0.5,
 
 
 def seg_majority(seg: np.ndarray, classes: int = 8) -> np.ndarray:
-    """(256, 256) uint8 -> (64, 64) int64: the most frequent class in each 4x4 block."""
+    """(256, 256) uint8 -> (64, 64) int64: the most frequent class in each 4x4 block; IGNORE (255,
+    pseudo-labelled real crops) when at least half of the block is IGNORE."""
     h, w = seg.shape
-    hit = seg.reshape(h // STRIDE, STRIDE, w // STRIDE, STRIDE)[..., None] == np.arange(classes)
-    return hit.sum(axis=(1, 3)).argmax(-1).astype(np.int64)
+    blocks = seg.reshape(h // STRIDE, STRIDE, w // STRIDE, STRIDE)
+    hit = blocks[..., None] == np.arange(classes)
+    out = hit.sum(axis=(1, 3)).argmax(-1).astype(np.int64)
+    out[(blocks == IGNORE).sum(axis=(1, 3)) * 2 >= STRIDE * STRIDE] = IGNORE
+    return out
 
 
 def heat_targets(corners: np.ndarray, visible: np.ndarray) -> np.ndarray:
@@ -117,6 +122,7 @@ class SynthDataset(Dataset):
         corners = np.asarray(r["corners"], np.float32)
         vis = corner_visibility(corners, np.asarray(r["corner_visible"]))
         block, angle, corners_ok = canonical_turn(int(r["block"]), float(r["angle"]))
+        corners_ok = corners_ok and not r.get("pseudo", False)    # real crops: no corner labels
         ang = angle_target(angle) if block != NO_TURN else np.zeros(2, np.float32)
         x = torch.from_numpy(np.ascontiguousarray(img[..., ::-1].transpose(2, 0, 1))).float() / 255.0
         coord, coord_mask = coord_targets(shard / "coord" / f"{name}.png", seg)
@@ -174,6 +180,13 @@ def symmetric_coord_loss(pred: torch.Tensor, conf: torch.Tensor, target: torch.T
     return (best * has).sum() / has.sum().clamp(min=1.0)
 
 
+def _seg_loss(logits: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+    """Cross-entropy over the labelled cells (IGNORE skipped); 0 when none is labelled."""
+    if not (target != IGNORE).any():
+        return logits.sum() * 0.0
+    return F.cross_entropy(logits, target, ignore_index=IGNORE)
+
+
 def compute_loss(out: dict[str, torch.Tensor], batch: dict[str, torch.Tensor]):
     vis = batch["vis"]
     cm = batch.get("corner_mask")
@@ -182,7 +195,7 @@ def compute_loss(out: dict[str, torch.Tensor], batch: dict[str, torch.Tensor]):
     parts = {
         "heat": focal_heat_loss(out["heat"], batch["heat"], vis * cm[:, None]),
         "vis": (vis_bce * cm).sum() / cm.sum().clamp(min=1.0),
-        "seg": F.cross_entropy(out["seg"].float(), batch["seg"]),
+        "seg": _seg_loss(out["seg"].float(), batch["seg"]),
         "block": F.cross_entropy(out["block"].float(), batch["block"]),
     }
     turning = (batch["block"] != NO_TURN).float()

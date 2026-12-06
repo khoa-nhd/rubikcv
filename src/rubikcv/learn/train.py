@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 
 import torch
-from torch.utils.data import DataLoader, Subset
+from torch.utils.data import ConcatDataset, DataLoader, Subset, WeightedRandomSampler
 
 from .data import SynthDataset, compute_loss
 from .export import export_onnx
@@ -83,6 +83,12 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--resume", action="store_true", help="continue from OUT/last.pt if present")
     ap.add_argument("--time-budget", type=float, default=0.0,
                     help="hours: start no epoch that would end after this (0 = no limit); export still runs")
+    ap.add_argument("--init", type=Path, default=None,
+                    help="start from this checkpoint's weights (fine-tuning; optimiser and schedule fresh)")
+    ap.add_argument("--real", type=Path, default=None,
+                    help="pseudo-labelled real crops (`rubikcv pseudo-label`), mixed into every batch")
+    ap.add_argument("--real-share", type=float, default=0.5,
+                    help="expected share of real crops per batch when --real is given")
     a = ap.parse_args(argv)
 
     dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -92,13 +98,29 @@ def main(argv: list[str] | None = None) -> None:
     tr_idx, val_idx = split_indices(ds.items, ds.labels, a.val_frac, a.limit, a.holdout_tail)
     val_ds, train_ds = Subset(ds, val_idx), Subset(ds, tr_idx)
     kw = dict(num_workers=a.workers, pin_memory=amp, persistent_workers=a.workers > 0)
-    tl = DataLoader(train_ds, batch_size=a.batch, shuffle=True, drop_last=True, **kw)
+    if a.real is not None:
+        real = SynthDataset(a.real, augment=True)
+        if len(real) == 0:
+            raise ValueError(f"no pseudo-labelled crops under {a.real}")
+        if not 0.0 < a.real_share < 1.0:
+            raise ValueError("--real-share must be between 0 and 1")
+        n_s, n_r = len(train_ds), len(real)
+        w = torch.cat([torch.full((n_s,), (1 - a.real_share) / n_s), torch.full((n_r,), a.real_share / n_r)])
+        n = a.max_steps * a.batch if a.max_steps else n_s + n_r
+        sampler = WeightedRandomSampler(w.double(), num_samples=n, replacement=True)
+        tl = DataLoader(ConcatDataset([train_ds, real]), batch_size=a.batch, sampler=sampler, drop_last=True, **kw)
+        print(f"mixing {n_r} real crops at share {a.real_share:g} with {n_s} synthetic", flush=True)
+    else:
+        tl = DataLoader(train_ds, batch_size=a.batch, shuffle=True, drop_last=True, **kw)
     if len(tl) == 0:
         raise ValueError(f"train subset has {len(train_ds)} samples, fewer than batch {a.batch}; "
                          "lower --batch or provide more data")
     vl = DataLoader(val_ds, batch_size=a.batch, **kw)
 
-    model = PerceptionNet(pretrained=not a.no_pretrained).to(dev)
+    model = PerceptionNet(pretrained=not a.no_pretrained and a.init is None).to(dev)
+    if a.init is not None:
+        model.load_state_dict(torch.load(a.init, map_location=dev, weights_only=False)["model"])
+        print(f"initialised from {a.init}", flush=True)
     opt = torch.optim.AdamW(model.parameters(), lr=a.lr, weight_decay=1e-4)
     total = max(1, a.epochs * len(tl))
     sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: 0.5 * (1 + math.cos(math.pi * min(s, total) / total)))

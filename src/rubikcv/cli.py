@@ -100,6 +100,17 @@ def build_parser() -> argparse.ArgumentParser:
                     help="tracking mode: the face identity may use the clip's known state, as the live "
                          "tracker will once it knows the cube")
 
+    pl = sub.add_parser("pseudo-label", help="pseudo-labelled real crops from known-state clips (self-training)")
+    pl.add_argument("manifest", help="manifest.json written by `rubikcv collect`")
+    pl.add_argument("--model", required=True, help="perception ONNX file (dense)")
+    pl.add_argument("--out", required=True, help="output folder (SynthDataset layout)")
+    pl.add_argument("--every", type=int, default=3, help="use every Nth frame")
+    pl.add_argument("--test-every", type=int, default=4,
+                    help="every Nth clip is held out and listed in manifest-test.json (1 = none)")
+    pl.add_argument("--min-agree", type=float, default=0.5,
+                    help="keep a frame when this share of its readable facelets already matches the state")
+    pl.add_argument("--jitter", type=int, default=1, help="extra randomly shifted/scaled crops per frame")
+
     es = sub.add_parser("eval-synth", help="pose metrics of the perception model on synthetic crops")
     es.add_argument("data", help="synthetic dataset root (shardNNNN/ with R, t, K labels)")
     es.add_argument("--model", required=True, help="perception ONNX file")
@@ -469,6 +480,25 @@ def cmd_eval_known(a) -> None:
     print(format_gate(gate(rep)))
 
 
+def cmd_pseudo_label(a) -> None:
+    from .learn.pseudo import write_pseudo
+    from .vision.perceive import Perceiver
+    if a.every < 1 or a.test_every < 1 or a.jitter < 0:
+        raise SystemExit("--every and --test-every must be at least 1, --jitter at least 0")
+    per = Perceiver(Path(a.model))
+    if not per.dense:
+        raise SystemExit("pseudo-label needs a dense model (coord/conf outputs)")
+    try:
+        c = write_pseudo(a.manifest, per, a.out, every=a.every, test_every=a.test_every,
+                         min_agree=a.min_agree, jitter=a.jitter)
+    except (FileNotFoundError, ValueError) as e:
+        raise SystemExit(str(e))
+    print(f"frames {c['frames']}  with pose {c['pose']}  kept {c['kept']}  crops {c['crops']}  "
+          f"held-out clips {c['test_clips']}")
+    if c["test_clips"]:
+        print(f"score unseen clips with: rubikcv eval-known {Path(a.manifest).parent / 'manifest-test.json'} --model ...")
+
+
 def cmd_eval_synth(a) -> None:
     from .eval.synth_pose import evaluate_synth
     from .vision.perceive import Perceiver
@@ -490,7 +520,7 @@ def main(argv=None) -> None:
     a = build_parser().parse_args(argv)
     {"run": cmd_run, "calibrate": cmd_calibrate, "replay": cmd_replay,
      "record": cmd_record, "collect": cmd_collect, "eval": cmd_eval, "scramble": cmd_scramble,
-     "label": cmd_label, "eval-perception": cmd_eval_perception, "eval-known": cmd_eval_known,
+     "label": cmd_label, "eval-perception": cmd_eval_perception, "eval-known": cmd_eval_known, "pseudo-label": cmd_pseudo_label,
      "eval-synth": cmd_eval_synth,
      "synth-dataset": cmd_synth_dataset}[a.command](a)
 

@@ -1,3 +1,6 @@
+import json
+
+import cv2
 import numpy as np
 import pytest
 
@@ -200,3 +203,45 @@ def test_corner_mask_zeroes_heat_and_vis_loss_but_not_seg_block_angle():
     one = {k: v[1:] for k, v in batch.items()}
     _, solo = compute_loss({k: v[1:] for k, v in out.items()}, {**one, "corner_mask": torch.ones(1)})
     assert torch.allclose(half["heat"], solo["heat"], atol=1e-5) and torch.allclose(half["vis"], solo["vis"], atol=1e-5)
+
+
+def test_seg_majority_marks_mostly_unlabelled_blocks_ignore_and_the_loss_skips_them():
+    from rubikcv.learn.data import IGNORE, _seg_loss
+    seg = np.full((256, 256), IGNORE, np.uint8)
+    seg[:4, :4] = 3
+    seg[4:8, :4] = 2
+    seg[4:6, :4] = IGNORE                       # exactly half ignore -> ignore
+    seg[8:12, :4] = 4
+    seg[8, :4] = IGNORE                         # a quarter ignore -> its class
+    s = seg_majority(seg)
+    assert s[0, 0] == 3 and s[1, 0] == IGNORE and s[2, 0] == 4 and s[5, 5] == IGNORE
+    logits = torch.randn(1, 8, 64, 64)
+    t = torch.from_numpy(s)[None]
+    full = torch.nn.functional.cross_entropy(logits[:, :, :3, 0], t[:, :3, 0].clamp(max=7), reduction="none")
+    assert torch.isclose(_seg_loss(logits, t), (full[0, 0] + full[0, 2]) / 2)
+    assert float(_seg_loss(logits, torch.full((1, 64, 64), IGNORE))) == 0.0
+
+
+def test_train_fine_tunes_from_init_with_real_crops_mixed_in(tmp_path, capsys):
+    from rubikcv.learn.train import main
+    data = _tiny_set(tmp_path)
+    real = tmp_path / "real" / "shard0000"
+    (real / "img").mkdir(parents=True)
+    (real / "seg").mkdir()
+    rows = []
+    for i in range(4):
+        cv2.imwrite(str(real / "img" / f"r{i}.jpg"), np.full((256, 256, 3), 90, np.uint8))
+        seg = np.full((256, 256), 255, np.uint8)
+        seg[64:128, 64:128] = 3
+        cv2.imwrite(str(real / "seg" / f"r{i}.png"), seg)
+        rows.append(json.dumps({"id": f"r{i}", "corners": [[0.0, 0.0]] * 8, "corner_visible": [0] * 8,
+                                "block": 15, "angle": 0.0, "pseudo": True}))
+    (real / "labels.jsonl").write_text("\n".join(rows) + "\n")
+    base = ["--data", str(data), "--batch", "4", "--workers", "0", "--no-pretrained",
+            "--holdout-tail", "0", "--val-frac", "0.25", "--epochs", "1"]
+    main(base + ["--out", str(tmp_path / "a")])
+    main(base + ["--out", str(tmp_path / "b"), "--init", str(tmp_path / "a" / "best.pt"),
+                 "--real", str(tmp_path / "real"), "--max-steps", "2"])
+    out = capsys.readouterr().out
+    assert "initialised from" in out and "mixing 4 real crops" in out
+    assert (tmp_path / "b" / "best.pt").exists()

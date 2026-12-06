@@ -145,6 +145,36 @@ def _rate(c, n):
     return c / n if n else float("nan")
 
 
+def acquire(perceiver, img: np.ndarray, K: np.ndarray, prev_pose, prev_box, state=None, dense: bool = True):
+    """One frame of tracking -> (perception or None, box or None, ms).
+
+    Dense: with a previous pose, crop straight from it (no pass 1); if that loses the pose, or
+    without one, pass 1 on the full frame gives the box (`box_from_seg`, else the pass-1 pose).
+    Corner-only: the box is the bounding square of >= MIN_CORNERS pass-1 corners, else `prev_box`."""
+    h, w = img.shape[:2]
+    t = 0.0
+    track = box_from_pose(prev_pose, K) if dense and prev_pose is not None else None
+    if track is not None:
+        p = perceiver.run(img, track, K, prev=prev_pose, state=state)
+        t += float(p.ms)
+        if p.pose is not None:
+            return p, track, t
+    p1 = perceiver.run(img, _full_box(w, h), K, prev=prev_pose, state=state)
+    t += float(p1.ms)
+    box = prev_box
+    if dense:
+        b = box_from_seg(p1)
+        if b is None and p1.pose is not None:
+            b = box_from_pose(p1.pose, K)
+        box = b or prev_box
+    elif int((~np.isnan(p1.corners[:, 0])).sum()) >= MIN_CORNERS:
+        box = _box(p1.corners[~np.isnan(p1.corners[:, 0])])
+    if box is None:
+        return None, None, t
+    p = perceiver.run(img, box, K, prev=prev_pose, state=state)
+    return p, box, t + float(p.ms)
+
+
 def evaluate_clips(manifest_path, perceiver, every: int = 5, K=None,
                    worst_dir: Path | None = None, assume_state: bool = False) -> KnownStateReport:
     """`assume_state`: hand the clip's known state to the perceiver for choosing the face identity,
@@ -185,31 +215,10 @@ def evaluate_clips(manifest_path, perceiver, every: int = 5, K=None,
                     Kc = Ks[(w, h)] = np.asarray(_intrinsics((w, h)).K, float)
             n_frames += 1
             dense = bool(getattr(perceiver, "dense", False))
-            t = 0.0
-            p = None
-            track = box_from_pose(prev_pose, Kc) if dense and prev_pose is not None else None
-            if track is not None:              # tracking: crop straight from the last pose, no pass 1
-                p = perceiver.run(img, track, Kc, prev=prev_pose, state=hint)
-                t += float(p.ms)
-                box = track
-                if p.pose is None:             # lost the track: reacquire from the full frame
-                    p = None
+            p, box, t = acquire(perceiver, img, Kc, prev_pose, prev_box, hint, dense)
             if p is None:
-                p1 = perceiver.run(img, _full_box(w, h), Kc, prev=prev_pose, state=hint)
-                t += float(p1.ms)
-                box = prev_box
-                if dense:
-                    b = box_from_seg(p1)
-                    if b is None and p1.pose is not None:
-                        b = box_from_pose(p1.pose, Kc)
-                    box = b or prev_box
-                elif int((~np.isnan(p1.corners[:, 0])).sum()) >= MIN_CORNERS:
-                    box = _box(p1.corners[~np.isnan(p1.corners[:, 0])])
-                if box is None:
-                    ms.append(t)
-                    continue
-                p = perceiver.run(img, box, Kc, prev=prev_pose, state=hint)
-                t += float(p.ms)
+                ms.append(t)
+                continue
             n_found += 1
             ms.append(t)
             sources[p.pose_source] = sources.get(p.pose_source, 0) + 1
