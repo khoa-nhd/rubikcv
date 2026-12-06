@@ -137,3 +137,22 @@ def test_box_from_prev_pose_used(clip):
     assert f.prevs[0] is None and all(p is not None for p in f.prevs[2:])
     assert rep.pose_sources == {"dense": 4}
     assert "dense" in str(rep)
+
+
+class StateFake(SeqFake):
+    def run(self, frame_bgr, box, K, prev=None, state=None):
+        self.states.append(state)
+        return super().run(frame_bgr, box, K, prev=prev)
+
+
+def test_state_is_passed_only_in_tracking_mode(clip):
+    truth = json.loads(clip[0].read_text())[0]["state"]
+    for assume, expect in ((False, None), (True, truth)):
+        f = _fake(clip)
+        f.__class__ = StateFake
+        f.dense, f.prevs, f.states = True, [], []
+        rep = evaluate_clips(clip[0], f, every=1, assume_state=assume)
+        assert f.states and all(s == expect for s in f.states)
+        assert rep.assume_state is assume
+        assert rep.colour_acc_best_identity >= rep.colour_acc - 1e-9      # best of 24 is an upper bound
+        assert "best orientation" in str(rep)

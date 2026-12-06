@@ -96,6 +96,9 @@ def build_parser() -> argparse.ArgumentParser:
     ek.add_argument("--model", required=True, help="perception ONNX file")
     ek.add_argument("--every", type=int, default=5, help="evaluate every Nth frame")
     ek.add_argument("--worst", default=None, help="folder to save the 10 worst frames as images")
+    ek.add_argument("--assume-state", action="store_true",
+                    help="tracking mode: the face identity may use the clip's known state, as the live "
+                         "tracker will once it knows the cube")
 
     es = sub.add_parser("eval-synth", help="pose metrics of the perception model on synthetic crops")
     es.add_argument("data", help="synthetic dataset root (shardNNNN/ with R, t, K labels)")
@@ -458,7 +461,8 @@ def cmd_eval_known(a) -> None:
         raise SystemExit("--every must be at least 1")
     try:
         rep = evaluate_clips(a.manifest, Perceiver(Path(a.model)), a.every,
-                             worst_dir=Path(a.worst) if a.worst else None)
+                             worst_dir=Path(a.worst) if a.worst else None,
+                             assume_state=a.assume_state)
     except (FileNotFoundError, ValueError) as e:
         raise SystemExit(str(e))
     print(rep)

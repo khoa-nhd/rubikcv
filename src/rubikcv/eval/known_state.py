@@ -65,6 +65,8 @@ class KnownStateReport:
     ms_p50: float = float("nan")
     ms_p95: float = float("nan")
     pose_sources: dict = field(default_factory=dict)  # pose_source -> number of pass-2 frames
+    colour_acc_best_identity: float = float("nan")    # same frames, best of the 24 orientations
+    assume_state: bool = False                        # identity used the clip's known state
 
     def __str__(self) -> str:
         lines = [f"frames                {self.n_frames}   found {self.found_rate:.2%}   pose {self.pose_rate:.2%}",
@@ -73,6 +75,8 @@ class KnownStateReport:
                  f"colour acc            {self.colour_acc:.2%}   strict {self.colour_acc_strict:.2%}",
                  f"  still               {self.colour_acc_still:.2%}   strict {self.colour_acc_still_strict:.2%}",
                  f"  blurred             {self.colour_acc_blurred:.2%}   strict {self.colour_acc_blurred_strict:.2%}",
+                 f"  best orientation    {self.colour_acc_best_identity:.2%}   (if the face identity were always right)",
+                 f"identity from         {'known state (tracking mode)' if self.assume_state else 'centre colours only'}",
                  f"pose source          {dict(self.pose_sources)}",
                  f"latency p50 / p95     {self.ms_p50:.1f} / {self.ms_p95:.1f} ms",
                  "per clip colour acc"]
@@ -141,7 +145,10 @@ def _rate(c, n):
 
 
 def evaluate_clips(manifest_path, perceiver, every: int = 5, K=None,
-                   worst_dir: Path | None = None) -> KnownStateReport:
+                   worst_dir: Path | None = None, assume_state: bool = False) -> KnownStateReport:
+    """`assume_state`: hand the clip's known state to the perceiver for choosing the face identity,
+    as the live tracker will once it knows the cube (tracking mode). Off by default: no label leaks."""
+    from ..cube.symmetry import CUBE_ROTATIONS
     from ..cli import _intrinsics        # default-camera logic shared with `label`
     manifest_path = Path(manifest_path)
     entries = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -159,9 +166,11 @@ def evaluate_clips(manifest_path, perceiver, every: int = 5, K=None,
     sources: dict[str, int] = {}
     failed: list[tuple[str, str]] = []             # found frames without a pose
     clip_vis: dict[str, list[int]] = {}
+    oracle = [0, 0]                                 # [correct, visible] with the best orientation
     for e in entries:
         name, state = e["clip"], e["state"]
         true_idx = np.array([FACES.index(c) for c in state])
+        hint = state if assume_state else None
         prev_box = prev_pose = None
         pose_vis: list[int] = []
         ch = clip_hit.setdefault(name, [0, 0])
@@ -175,7 +184,7 @@ def evaluate_clips(manifest_path, perceiver, every: int = 5, K=None,
                     Kc = Ks[(w, h)] = np.asarray(_intrinsics((w, h)).K, float)
             n_frames += 1
             dense = bool(getattr(perceiver, "dense", False))
-            p1 = perceiver.run(img, _full_box(w, h), Kc, prev=prev_pose)
+            p1 = perceiver.run(img, _full_box(w, h), Kc, prev=prev_pose, state=hint)
             t = float(p1.ms)
             box = prev_box
             if dense:
@@ -191,7 +200,7 @@ def evaluate_clips(manifest_path, perceiver, every: int = 5, K=None,
                 ms.append(t)
                 continue
             n_found += 1
-            p = perceiver.run(img, box, Kc, prev=prev_pose)
+            p = perceiver.run(img, box, Kc, prev=prev_pose, state=hint)
             t += float(p.ms)
             ms.append(t)
             sources[p.pose_source] = sources.get(p.pose_source, 0) + 1
@@ -227,6 +236,15 @@ def evaluate_clips(manifest_path, perceiver, every: int = 5, K=None,
             ch[0] += right
             ch[1] += nv
             np.add.at(confusion, (true_idx[known], pred[known]), 1)
+            best = (right, nv)
+            for g in CUBE_ROTATIONS[1:]:
+                pg = facelet_probs(p, Pose(R=p.pose.R @ g, t=p.pose.t), Kc, None)
+                kg = ~np.isnan(pg[:, 0])
+                rg = int((pg[kg].argmax(1) == true_idx[kg]).sum())
+                if kg.sum() and rg / kg.sum() > best[0] / max(best[1], 1):
+                    best = (rg, int(kg.sum()))
+            oracle[0] += best[0]
+            oracle[1] += best[1]
             if worst_dir is not None:
                 acc = right / (nv + unknown) if nv + unknown else 0.0
                 if len(worst) < N_WORST or acc < worst[-1][0]:      # draw only candidates
@@ -256,7 +274,7 @@ def evaluate_clips(manifest_path, perceiver, every: int = 5, K=None,
         mean_visible_per_frame=_rate(vis_total, n_pose),
         per_clip={c: _rate(*v) for c, v in clip_hit.items()}, confusion=confusion,
         ms_p50=float(np.percentile(ms_a, 50)), ms_p95=float(np.percentile(ms_a, 95)),
-        pose_sources=sources)
+        pose_sources=sources, colour_acc_best_identity=_rate(*oracle), assume_state=assume_state)
 
 
 
