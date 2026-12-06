@@ -17,8 +17,8 @@ CROP = 256
 SEG = 64
 STRIDE = CROP // SEG
 CENTRAL = 0.6          # share of each sticker side that is sampled
-CENTRE_OUTER = 0.85    # centre facelets: sample a ring between these shares of the side, so the
-CENTRE_HOLE = 0.5      # logo cap in the middle (orange/blue on the user's white centre) is ignored
+CENTRE_OUTER = 0.6     # centre facelets: sample a ring between these shares of the side, so the
+CENTRE_HOLE = 0.3      # logo cap in the middle (orange/blue on the user's white centre) is ignored
 _CENTRE_IDX = (4, 13, 22, 31, 40, 49)
 UNKNOWN_BG = 0.5       # mean P(class 0 or 1) above this makes a facelet unknown
 VIS_MIN = 0.5
@@ -140,7 +140,7 @@ def facelet_probs(p: Perception, pose: Pose, K: np.ndarray,
                   turn: tuple[Block, float] | None, rows: np.ndarray | None = None) -> np.ndarray:
     """(54, 6) colour probabilities in URFDLB order from the segmentation, NaN rows = unknown.
 
-    Each facelet's central 60% quad (for the six centres: the ring between 50% and 85%, which
+    Each facelet's central 60% quad (for the six centres: the ring between 30% and 60%, which
     skips the logo cap) is projected (with the turning block rotated by `turn`) into
     the 64x64 seg grid; the class 2..7 probabilities are averaged inside it and renormalised.
     A facelet facing away, not entirely inside the crop, or with mean P(class 0 or 1) > 0.5 is NaN.

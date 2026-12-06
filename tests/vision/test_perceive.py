@@ -154,7 +154,7 @@ def test_centre_logo_of_another_colour_is_ignored():
                    block=15, block_prob=1.0, angle=0.0, ms=0.0)
     p.seg_prob[2] = 1.0                                          # all U colour
     c, q = sticker_centers()[4], sticker_corners()[4]
-    logo = project(pose, K, c + (q - c) * 0.4)                   # inside the 50% hole
+    logo = project(pose, K, c + (q - c) * 0.28)                  # inside the 30% hole
     g = np.round(((logo - [x0, y0]) / 4 - 0.5) * 16).astype(np.int32)
     m = np.zeros((64, 64), np.uint8)
     cv2.fillConvexPoly(m, g, 1, shift=4)
