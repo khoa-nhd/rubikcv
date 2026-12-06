@@ -17,6 +17,9 @@ CROP = 256
 SEG = 64
 STRIDE = CROP // SEG
 CENTRAL = 0.6          # share of each sticker side that is sampled
+CENTRE_OUTER = 0.85    # centre facelets: sample a ring between these shares of the side, so the
+CENTRE_HOLE = 0.5      # logo cap in the middle (orange/blue on the user's white centre) is ignored
+_CENTRE_IDX = (4, 13, 22, 31, 40, 49)
 UNKNOWN_BG = 0.5       # mean P(class 0 or 1) above this makes a facelet unknown
 VIS_MIN = 0.5
 
@@ -137,7 +140,8 @@ def facelet_probs(p: Perception, pose: Pose, K: np.ndarray,
                   turn: tuple[Block, float] | None, rows: np.ndarray | None = None) -> np.ndarray:
     """(54, 6) colour probabilities in URFDLB order from the segmentation, NaN rows = unknown.
 
-    Each facelet's central 60% quad is projected (with the turning block rotated by `turn`) into
+    Each facelet's central 60% quad (for the six centres: the ring between 50% and 85%, which
+    skips the logo cap) is projected (with the turning block rotated by `turn`) into
     the 64x64 seg grid; the class 2..7 probabilities are averaged inside it and renormalised.
     A facelet facing away, not entirely inside the crop, or with mean P(class 0 or 1) > 0.5 is NaN.
     `rows` restricts the work to those facelet indices (the others stay NaN)."""
@@ -149,31 +153,48 @@ def facelet_probs(p: Perception, pose: Pose, K: np.ndarray,
         moved = block_sticker_mask(turn[0])
     cen = sticker_centers()
     nor = sticker_normals()
-    quads = sticker_corners()
+    raw = sticker_corners()
     cen_c = cen[:, None, :]
-    quads = cen_c + (quads - cen_c) * CENTRAL
+    quads = cen_c + (raw - cen_c) * CENTRAL
+    outer = cen_c + (raw - cen_c) * CENTRE_OUTER
+    holes = cen_c + (raw - cen_c) * CENTRE_HOLE
     if moved.any():
         cen = np.where(moved[:, None], cen @ R_t.T, cen)
         nor = np.where(moved[:, None], nor @ R_t.T, nor)
         quads = np.where(moved[:, None, None], quads @ R_t.T, quads)
+        outer = np.where(moved[:, None, None], outer @ R_t.T, outer)
+        holes = np.where(moved[:, None, None], holes @ R_t.T, holes)
     cam_center = -pose.R.T @ pose.t
     facing = (nor * (cen - cam_center)).sum(axis=1) < 0
     if rows is not None:
         facing &= np.isin(np.arange(54), rows)
     frame_to_crop = np.linalg.inv(p.crop_to_frame)
     K = np.asarray(K, float)
-    for i in np.flatnonzero(facing):
-        cam = quads[i] @ pose.R.T + pose.t
+
+    def grid(q):
+        """Seg-grid coordinates of a 3D quad, or None if behind the camera or outside the crop."""
+        cam = q @ pose.R.T + pose.t
         if (cam[:, 2] <= 1e-3).any():
-            continue
+            return None
         uv = (cam @ K.T)
         uv = uv[:, :2] / uv[:, 2:3]
         crop = uv @ frame_to_crop[:2, :2].T + frame_to_crop[:2, 2]
         if (crop < 0).any() or (crop >= CROP).any():
+            return None
+        return np.round((crop / STRIDE - 0.5) * 16).astype(np.int32)     # pixel-centre coords, 4-bit
+
+    for i in np.flatnonzero(facing):
+        g = grid(quads[i])
+        if g is None:
             continue
-        g = crop / STRIDE - 0.5                      # seg-grid pixel-centre coordinates
         m = np.zeros((SEG, SEG), np.uint8)
-        cv2.fillConvexPoly(m, np.round(g * 16).astype(np.int32), 1, shift=4)
+        if i in _CENTRE_IDX:
+            go, gh = grid(outer[i]), grid(holes[i])
+            if go is not None and gh is not None:
+                cv2.fillConvexPoly(m, go, 1, shift=4)
+                cv2.fillConvexPoly(m, gh, 0, shift=4)
+        if not m.any():
+            cv2.fillConvexPoly(m, g, 1, shift=4)
         sel = m > 0
         if not sel.any():
             continue

@@ -143,6 +143,28 @@ def test_centre_with_logo_ring_reads_its_face_colour():
     assert np.isnan(facelet_probs(p, pose, K, None)[4]).all()
 
 
+def test_centre_logo_of_another_colour_is_ignored():
+    from rubikcv.cube.geometry import sticker_centers, sticker_corners
+    pose = look_at_pose((0.01, 8, 0.01))                         # looking straight down on U
+    K = default_K(640, 480)
+    uv = project(pose, K, [[0, 1.5, 0]])[0]
+    x0, y0 = uv - 128
+    p = Perception(corners=np.full((8, 2), np.nan), pose=pose, seg_prob=np.zeros((8, 64, 64), np.float32),
+                   crop_to_frame=np.array([[1, 0, x0], [0, 1, y0], [0, 0, 1.0]]),
+                   block=15, block_prob=1.0, angle=0.0, ms=0.0)
+    p.seg_prob[2] = 1.0                                          # all U colour
+    c, q = sticker_centers()[4], sticker_corners()[4]
+    logo = project(pose, K, c + (q - c) * 0.4)                   # inside the 50% hole
+    g = np.round(((logo - [x0, y0]) / 4 - 0.5) * 16).astype(np.int32)
+    m = np.zeros((64, 64), np.uint8)
+    cv2.fillConvexPoly(m, g, 1, shift=4)
+    assert m.sum() >= 4
+    p.seg_prob[2, m > 0] = 0.0
+    p.seg_prob[6, m > 0] = 1.0                                   # an orange (L) logo cap
+    probs = facelet_probs(p, pose, K, None)
+    assert "URFDLB"[probs[4].argmax()] == "U" and probs[4, 0] > 0.99
+
+
 def test_corner_fallback_keeps_prev_identity_when_colours_are_ambiguous():
     from rubikcv.cube.symmetry import CUBE_ROTATIONS
     K = default_K(256, 256)
