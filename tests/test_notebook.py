@@ -110,3 +110,19 @@ def test_notebook_installs_onnxruntime_and_eval_avoids_cli():
     ev = cells[4]
     assert "rubikcv.cli" not in ev and "import cli" not in ev     # cli pulls in websockets via server.py
     assert "synth_pose" in ev and "Perceiver" in ev and "perception-m1.onnx" in ev
+
+
+def test_train_cell_takes_the_previous_runs_checkpoints(tmp_path):
+    src = _cells()[3]
+    ns = {"WORK": str(tmp_path / "work"), "ON_KAGGLE": False}
+    exec(src.split("PREV = ")[0], ns)                      # definitions only, no training
+    work, root = tmp_path / "work", tmp_path / "input"
+    work.mkdir()
+    prev = root / "notebook-output" / "v5"
+    prev.mkdir(parents=True)
+    (prev / "last.pt").write_bytes(b"L")
+    (prev / "best.pt").write_bytes(b"B")
+    assert ns["take_previous"](str(work), str(root)).endswith("last.pt")
+    assert (work / "last.pt").read_bytes() == b"L" and (work / "best.pt").read_bytes() == b"B"
+    assert ns["take_previous"](str(work), str(root)) is None     # never overwrites this run's own
+    assert "EPOCHS = 20" in src and "--resume" in src
