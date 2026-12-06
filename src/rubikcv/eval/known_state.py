@@ -7,8 +7,9 @@ counts as an error (strict).
 
 Acquisition per frame (two passes):
 * pass 1 runs the perceiver on the centred square box covering the whole frame;
-* dense models (`perceiver.dense`): pass 2 runs on `box_from_pose(prev_pose)` (the previous frame's
-  pose, same clip), else `box_from_seg(pass 1)`, else the pass-1 pose's box; `prev` is passed to `run`
+* dense models (`perceiver.dense`): with a previous pose (same clip) pass 1 is skipped and the only
+  pass runs on `box_from_pose(prev_pose)`; if that loses the pose, or without a previous pose, pass 1
+  runs and pass 2 uses `box_from_seg(pass 1)`, else the pass-1 pose's box; `prev` is passed to `run`
   for identity continuity;
 * corner-only models: with >= MIN_CORNERS non-NaN corners the box is their bounding square x
   BOX_SCALE (`_box` of eval/perception.py) and pass 2 runs on it; otherwise the previous frame's box
@@ -184,24 +185,32 @@ def evaluate_clips(manifest_path, perceiver, every: int = 5, K=None,
                     Kc = Ks[(w, h)] = np.asarray(_intrinsics((w, h)).K, float)
             n_frames += 1
             dense = bool(getattr(perceiver, "dense", False))
-            p1 = perceiver.run(img, _full_box(w, h), Kc, prev=prev_pose, state=hint)
-            t = float(p1.ms)
-            box = prev_box
-            if dense:
-                b = box_from_pose(prev_pose, Kc) if prev_pose is not None else None
-                if b is None:
+            t = 0.0
+            p = None
+            track = box_from_pose(prev_pose, Kc) if dense and prev_pose is not None else None
+            if track is not None:              # tracking: crop straight from the last pose, no pass 1
+                p = perceiver.run(img, track, Kc, prev=prev_pose, state=hint)
+                t += float(p.ms)
+                box = track
+                if p.pose is None:             # lost the track: reacquire from the full frame
+                    p = None
+            if p is None:
+                p1 = perceiver.run(img, _full_box(w, h), Kc, prev=prev_pose, state=hint)
+                t += float(p1.ms)
+                box = prev_box
+                if dense:
                     b = box_from_seg(p1)
-                if b is None and p1.pose is not None:
-                    b = box_from_pose(p1.pose, Kc)
-                box = b or prev_box
-            elif int((~np.isnan(p1.corners[:, 0])).sum()) >= MIN_CORNERS:
-                box = _box(p1.corners[~np.isnan(p1.corners[:, 0])])
-            if box is None:
-                ms.append(t)
-                continue
+                    if b is None and p1.pose is not None:
+                        b = box_from_pose(p1.pose, Kc)
+                    box = b or prev_box
+                elif int((~np.isnan(p1.corners[:, 0])).sum()) >= MIN_CORNERS:
+                    box = _box(p1.corners[~np.isnan(p1.corners[:, 0])])
+                if box is None:
+                    ms.append(t)
+                    continue
+                p = perceiver.run(img, box, Kc, prev=prev_pose, state=hint)
+                t += float(p.ms)
             n_found += 1
-            p = perceiver.run(img, box, Kc, prev=prev_pose, state=hint)
-            t += float(p.ms)
             ms.append(t)
             sources[p.pose_source] = sources.get(p.pose_source, 0) + 1
             ok2 = ~np.isnan(p.corners[:, 0])

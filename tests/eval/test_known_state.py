@@ -156,3 +156,33 @@ def test_state_is_passed_only_in_tracking_mode(clip):
         assert rep.assume_state is assume
         assert rep.colour_acc_best_identity >= rep.colour_acc - 1e-9      # best of 24 is an upper bound
         assert "best orientation" in str(rep)
+
+
+def test_tracking_skips_the_full_frame_pass_once_a_pose_exists(clip):
+    f = _fake(clip, no_corners=True)
+    f.__class__ = SeqFake
+    f.dense, f.prevs = True, []
+    rep = evaluate_clips(clip[0], f, every=1)
+    assert len(f.prevs) == 2 + 3                 # frame 0: full + crop; frames 1-3: crop only
+    assert rep.pose_rate == 1
+
+
+class LoseOnceFake(SeqFake):
+    """Loses the pose on the first tracked (prev-pose box) call, then behaves."""
+
+    def run(self, frame_bgr, box, K, prev=None, state=None):
+        p = super().run(frame_bgr, box, K, prev=prev)
+        full = abs((box[2] - box[0]) - max(frame_bgr.shape[:2])) <= 1
+        if prev is not None and not full and not self.lost:
+            self.lost = True
+            p.pose, p.pose_source = None, "none"
+        return p
+
+
+def test_lost_track_retries_from_the_full_frame_pass(clip):
+    f = _fake(clip, no_corners=True)
+    f.__class__ = LoseOnceFake
+    f.dense, f.prevs, f.lost = True, [], False
+    rep = evaluate_clips(clip[0], f, every=1)
+    assert f.lost and rep.pose_rate == 1          # the frame whose track was lost is recovered
+    assert len(f.prevs) == 2 + 3 + 2
