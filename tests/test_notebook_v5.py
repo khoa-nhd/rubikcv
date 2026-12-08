@@ -77,3 +77,56 @@ def test_stale_source_stops_before_training(tmp_path):
 def test_real_without_turn_rows_stops_before_training(tmp_path):
     with pytest.raises(AssertionError, match="real-v5"):
         _setup(tmp_path, turn_row=False)
+
+
+def test_resumes_only_a_v5_run(tmp_path):
+    ns = {"WORK": str(tmp_path / "work"), "ON_KAGGLE": False}
+    exec(_cells()[2].split("PREV = ")[0], ns)
+    work, root = tmp_path / "work", tmp_path / "input"
+    work.mkdir()
+    v4 = root / "a-v4-output"
+    v4.mkdir(parents=True)
+    (v4 / "last.pt").write_bytes(b"V4")
+    assert ns["take_previous"](str(work), str(root)) is None
+    assert not (work / "last.pt").exists()
+    v5 = root / "z-v5-output"
+    v5.mkdir()
+    (v5 / "last.pt").write_bytes(b"L")
+    (v5 / "best.pt").write_bytes(b"B")
+    (v5 / "v5-run.json").write_text("{}")
+    assert ns["take_previous"](str(work), str(root)).endswith("last.pt")
+    assert (work / "last.pt").read_bytes() == b"L" and (work / "best.pt").read_bytes() == b"B"
+    assert ns["take_previous"](str(work), str(root)) is None
+
+
+def test_source_dataset_wins_over_a_previous_outputs_copy(tmp_path):
+    g = {}
+    exec(_cells()[0], g)
+    for d in ("a-output/src", "z-dataset"):
+        (tmp_path / d / "src" / "rubikcv").mkdir(parents=True)
+        (tmp_path / d / "src" / "rubikcv" / "__init__.py").write_text("")
+        (tmp_path / d / "pyproject.toml").write_text("")
+    (tmp_path / "a-output" / "v5-run.json").write_text("{}")
+    assert Path(g["find_input"]("src", str(tmp_path))) == tmp_path / "z-dataset"
+
+
+def test_train_cell_passes_the_spec_arguments(monkeypatch):
+    pytest.importorskip("torch")
+    from rubikcv.learn import train
+    seen = []
+    monkeypatch.setattr(train, "main", seen.append)
+    exec(_cells()[3], {"DATA": "D", "REAL": "R", "INIT": "I", "WORK": "W", "EPOCHS": 4,
+                       "BATCH": 64, "WORKERS": 4, "TIME_BUDGET_H": 10.5})
+    argv = seen[0]
+    got = {a: argv[i + 1] for i, a in enumerate(argv) if a.startswith("--") and a != "--resume"}
+    assert got == {"--data": "D", "--real": "R", "--init": "I", "--out": "W", "--real-share": "0.4",
+                   "--lr": "3e-4", "--epochs": "4", "--batch": "64", "--workers": "4",
+                   "--time-budget": "10.5"}
+    assert "--resume" in argv
+
+
+def test_last_cell_scores_best_and_last():
+    last = _cells()[4]
+    assert "export_onnx" in last and "evaluate_synth" in last
+    assert "perception-m1.onnx" in last and "perception-m1-last.onnx" in last
+    assert "rubikcv.cli" not in last
