@@ -1,0 +1,107 @@
+import numpy as np
+
+from rubikcv.learn.align import check_segments, emissions, segments, viterbi
+
+RNG = np.random.default_rng(0)
+
+
+def _states(n):
+    """n+1 random states; consecutive ones differ in the 20 facelets that move."""
+    states = [RNG.integers(0, 6, 54)]
+    moved = np.zeros((n, 54), bool)
+    for k in range(n):
+        idx = RNG.choice(54, 20, replace=False)
+        moved[k, idx] = True
+        s = states[-1].copy()
+        s[idx] = (s[idx] + RNG.integers(1, 6, 20)) % 6
+        states.append(s)
+    return np.stack(states), moved
+
+
+def _read(state, hide=None):
+    p = np.full((54, 6), 0.04)
+    p[np.arange(54), state] = 0.8
+    if hide is not None:
+        p[hide] = np.nan
+    return p
+
+
+def _video(states, moved, still=10, turn=4):
+    """Frames S0 x still, T0 x turn, S1 x still, ...; turning stickers read as neither state."""
+    probs, truth = [], []
+    for k, s in enumerate(states):
+        probs += [_read(s)] * still
+        truth += [2 * k] * still
+        if k < len(moved):
+            mid = s.copy()
+            for i in np.flatnonzero(moved[k]):
+                mid[i] = next(c for c in range(6) if c not in (s[i], states[k + 1][i]))
+            probs += [_read(mid)] * turn
+            truth += [2 * k + 1] * turn
+    return np.stack(probs), np.array(truth)
+
+
+def test_viterbi_recovers_turn_boundaries():
+    states, moved = _states(2)
+    probs, truth = _video(states, moved)
+    path = viterbi(emissions(probs, states, moved), end_min=4)
+    np.testing.assert_array_equal(path, truth)
+    assert segments(path) == [(0, 0, 10), (1, 10, 14), (2, 14, 24), (3, 24, 28), (4, 28, 38)]
+    assert check_segments(probs, states, path) == ["accepted", "use", "accepted", "use", "accepted"]
+
+
+def test_unreadable_frames_are_neutral():
+    states, moved = _states(2)
+    probs, truth = _video(states, moved)
+    probs[17:21] = np.nan                                      # inside S1
+    em = emissions(probs, states, moved)
+    assert (em[17:21] == 0).all()
+    np.testing.assert_array_equal(viterbi(em, end_min=4), truth)
+
+
+def test_cancelling_moves_align():
+    states, moved = _states(1)
+    states = np.stack([states[0], states[1], states[0]])       # a move and its inverse
+    moved = np.stack([moved[0], moved[0]])
+    probs, truth = _video(states, moved)
+    np.testing.assert_array_equal(viterbi(emissions(probs, states, moved), end_min=4), truth)
+
+
+def test_video_check_cuts_after_two_rejected():
+    states, moved = _states(4)
+    wrong = states.copy()
+    wrong[2:] = RNG.integers(0, 6, (3, 54))                    # notation diverged after S1
+    probs, truth = _video(wrong, moved)
+    checks = check_segments(probs, states, truth)
+    assert checks[0] == checks[2] == "accepted"
+    assert checks[1] == "use" and checks[3] == "skip"
+    assert checks[4:] == ["cut"] * 5
+
+
+def test_short_pauses_do_not_hide_a_divergence():
+    states, moved = _states(4)
+    wrong = states.copy()
+    wrong[1:] = RNG.integers(0, 6, (4, 54))
+    probs, truth = _video(wrong, moved)
+    s2 = np.flatnonzero(truth == 4)
+    probs[s2[2:]] = np.nan                                     # S2 neutral, between rejected S1 and S3
+    checks = check_segments(probs, states, truth)
+    assert checks[0] == "accepted" and checks[1] == "skip"
+    assert checks[2:] == ["cut"] * 7
+
+
+def test_turn_used_only_between_good_neighbours():
+    states, moved = _states(2)
+    probs, truth = _video(states, moved)
+    for k in (1, 2):
+        s = np.flatnonzero(truth == 2 * k)
+        probs[s[2:]] = np.nan                                  # S1, S2: two readable frames only
+    assert check_segments(probs, states, truth) == ["accepted", "use", "neutral", "skip", "neutral"]
+
+
+def test_too_short_a_video_is_refused():
+    states, moved = _states(3)
+    probs = np.stack([_read(states[0])] * 3)
+    import pytest
+    with pytest.raises(ValueError):
+        viterbi(emissions(probs, states, moved), end_min=6)
