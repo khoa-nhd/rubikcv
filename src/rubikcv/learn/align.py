@@ -11,6 +11,9 @@ TURN_PENALTY = -1.0
 FLOOR = 1e-3
 AGREE = 0.6          # share of readable facelets that must show the expected colour
 MIN_READ = 3         # fewer readable frames than this: the segment proves nothing
+AGREE_CHANGED = 0.5  # ... and of the facelets the last move changed (catches a wrong amount)
+MIN_CHANGED = 3      # changed facelets that must be readable on both sides of a used turn
+MAX_TURN = 20        # readable frames; a longer "turn" is the video doing something else
 
 
 def emissions(probs: np.ndarray, states: np.ndarray, moved: np.ndarray) -> np.ndarray:
@@ -61,17 +64,36 @@ def segments(path: np.ndarray) -> list[tuple[int, int, int]]:
 def check_segments(probs: np.ndarray, states: np.ndarray, path: np.ndarray) -> list[str]:
     """Per HMM state: still "accepted" | "neutral" | "rejected", turn "use" | "skip", and "cut"
     from the first of two rejected still segments on (neutral ones in between do not count:
-    short pauses must not hide that the move list has gone wrong)."""
-    states = np.asarray(states)
+    short pauses must not hide that the move list has gone wrong).
+
+    A turn is used only if the video shows the state it arrives at (accepted), the state it leaves
+    is not rejected, it is not overlong, and enough of the facelets it changes were readable."""
+    states, path = np.asarray(states), np.asarray(path)
     n = len(states) - 1
+    readable = ~np.isnan(probs[..., 0])
+    colour = np.nan_to_num(probs).argmax(-1)
     still = ["neutral"] * (n + 1)
     for k in range(n + 1):
-        p = probs[np.asarray(path) == 2 * k]
-        readable = ~np.isnan(p[..., 0])
-        if readable.any(-1).sum() < MIN_READ:
+        at = path == 2 * k
+        r = readable[at]
+        if r.any(-1).sum() < MIN_READ:
             continue
-        hits = (np.nan_to_num(p).argmax(-1) == states[k]) & readable
-        still[k] = "accepted" if hits.sum() / readable.sum() >= AGREE else "rejected"
+        hits = (colour[at] == states[k]) & r
+        ok = hits.sum() / r.sum() >= AGREE
+        if k:
+            changed = states[k] != states[k - 1]
+            seen = r[:, changed].sum()
+            ok = ok and (not seen or hits[:, changed].sum() / seen >= AGREE_CHANGED)
+        still[k] = "accepted" if ok else "rejected"
+
+    def usable(k: int) -> bool:
+        if still[k] == "rejected" or still[k + 1] != "accepted":
+            return False
+        if readable[path == 2 * k + 1].any(-1).sum() > MAX_TURN:
+            return False
+        changed = states[k] != states[k + 1]
+        return all(readable[path == 2 * j][:, changed].any(0).sum() >= MIN_CHANGED for j in (k, k + 1))
+
     cut, pending = n + 1, None
     for k, v in enumerate(still):
         if v == "rejected":
@@ -89,6 +111,5 @@ def check_segments(probs: np.ndarray, states: np.ndarray, path: np.ndarray) -> l
         elif s % 2 == 0:
             out.append(still[k])
         else:
-            pair = (still[k], "rejected" if k + 1 >= cut else still[k + 1])
-            out.append("use" if "rejected" not in pair and "accepted" in pair else "skip")
+            out.append("use" if k + 1 < cut and usable(k) else "skip")
     return out

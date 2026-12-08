@@ -6,6 +6,7 @@ import pytest
 
 from rubikcv.cube.model import SOLVED, apply_moves
 from rubikcv.learn import pseudo_turns
+from rubikcv.learn.pseudo import seg_label
 from rubikcv.learn.turn_sources import TurnSource, sequence
 from rubikcv.sim.synth import default_K, look_at_pose
 from rubikcv.vision.dense_pose import box_from_pose
@@ -90,3 +91,23 @@ def test_source_with_too_few_frames_is_skipped(tmp_path, monkeypatch):
                                                                       for i in range(3)]))
     c = pseudo_turns.write_turn_pseudo([src], None, tmp_path / "out")
     assert c["cut_sources"] == 1 and c["turn_crops"] == c["still_crops"] == 0 and c["steps_total"] == 3
+
+
+def test_turn_crop_leaves_contradicting_facelets_unlabelled(renders, monkeypatch):
+    """A sticker hidden by the turning layer shows another colour: it must not get the expected one."""
+    K, box, ((_, p0), _) = renders
+    states, moved, _, _ = sequence(TurnSource("v", 0.0, None, START, ["R"], False, False, "v"))
+    state = "".join("URFDLB"[i] for i in states[0])
+    pr = facelet_probs(p0, POSE, K, None)
+    full = seg_label(p0, POSE, K, state, box, skip=moved[0])[1]
+    i = next(int(j) for j in np.flatnonzero(~moved[0] & ~np.isnan(pr[:, 0]))        # one that gets labelled
+             if seg_label(p0, POSE, K, state, box, skip=moved[0] | (np.arange(54) == j))[1] < full)
+    lie = state[:i] + next(c for c in "URFDLB" if c != state[i]) + state[i + 1:]
+    monkeypatch.setattr(pseudo_turns, "refine_to_state", lambda p, pose, *a, **k: pose)
+    rng = np.random.default_rng(0)
+    (_, honest), = pseudo_turns._crops(p0, POSE, K, state, moved[0], 0, rng)
+    (_, lab), = pseudo_turns._crops(p0, POSE, K, lie, moved[0], 0, rng)
+    wrong = 2 + "URFDLB".index(lie[i])
+    right = 2 + "URFDLB".index(state[i])
+    assert (lab == wrong).sum() <= (honest == wrong).sum()
+    assert (lab == right).sum() < (honest == right).sum()

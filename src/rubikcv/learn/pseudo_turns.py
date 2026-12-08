@@ -37,6 +37,9 @@ def _crops(p, pose, K, state: str, skip, n_extra: int, rng):
         k &= keep
     if k.sum() < MIN_FACELETS or (pr[k].argmax(1) == truth[k]).mean() < MIN_AGREE:
         return []
+    if skip is not None:
+        # the turning layer can cover stickers that stay: only label those the frame agrees with
+        skip = skip | (k & (np.nan_to_num(pr).argmax(1) != truth))
     box = box_from_pose(pose, K)
     if box is None:
         return []

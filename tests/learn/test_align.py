@@ -90,13 +90,52 @@ def test_short_pauses_do_not_hide_a_divergence():
     assert checks[2:] == ["cut"] * 7
 
 
-def test_turn_used_only_between_good_neighbours():
+def test_turn_needs_a_confirmed_arrival():
     states, moved = _states(2)
     probs, truth = _video(states, moved)
     for k in (1, 2):
         s = np.flatnonzero(truth == 2 * k)
         probs[s[2:]] = np.nan                                  # S1, S2: two readable frames only
-    assert check_segments(probs, states, truth) == ["accepted", "use", "neutral", "skip", "neutral"]
+    assert check_segments(probs, states, truth) == ["accepted", "skip", "neutral", "skip", "neutral"]
+    probs, truth = _video(states, moved)
+    probs[np.flatnonzero(truth == 0)[2:]] = np.nan             # S0 neutral, S1 accepted: arrival seen
+    assert check_segments(probs, states, truth)[1] == "use"
+
+
+def test_still_frames_after_a_divergence_are_not_turns():
+    states, moved = _states(2)
+    other = states.copy()
+    other[2] = np.where(moved[1], (states[2] + 1) % 6, states[2])    # the second move went differently
+    probs, truth = _video(states[:2], moved[:1], still=10)
+    probs = np.concatenate([probs, np.stack([_read(other[2])] * 30)])
+    for end_min in (4, 2):                                      # scramble, solve
+        path = viterbi(emissions(probs, states, moved), end_min)
+        assert check_segments(probs, states, path)[3] != "use"
+
+
+def test_overlong_turn_is_not_used():
+    states, moved = _states(1)
+    probs, truth = _video(states, moved, turn=21)
+    assert check_segments(probs, states, truth) == ["accepted", "skip", "accepted"]
+    probs, truth = _video(states, moved, turn=20)
+    assert check_segments(probs, states, truth) == ["accepted", "use", "accepted"]
+
+
+def test_wrong_turn_amount_is_rejected():
+    states, moved = _states(1)
+    probs, truth = _video(states, moved)
+    seen = states[1].copy()
+    seen[moved[0]] = (seen[moved[0]] + 1) % 6                   # 20 of 54 wrong: 63 % still agree
+    probs[truth == 2] = _read(seen)
+    assert check_segments(probs, states, truth) == ["accepted", "skip", "rejected"]
+
+
+def test_turn_with_no_visible_evidence_is_not_used():
+    states, moved = _states(1)
+    probs, truth = _video(states, moved)
+    changed = np.flatnonzero(states[0] != states[1])
+    probs[:, changed[2:]] = np.nan                              # only two changed facelets readable
+    assert check_segments(probs, states, truth)[1] == "skip"
 
 
 def test_too_short_a_video_is_refused():
