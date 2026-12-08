@@ -130,3 +130,14 @@ def test_last_cell_scores_best_and_last():
     assert "export_onnx" in last and "evaluate_synth" in last
     assert "perception-m1.onnx" in last and "perception-m1-last.onnx" in last
     assert "rubikcv.cli" not in last
+
+
+def test_source_dataset_wins_over_a_v4_outputs_copy(tmp_path):
+    g = {}
+    exec(_cells()[0], g)
+    for d in ("notebook-v4/src", "rubikcv-src"):
+        (tmp_path / d / "src" / "rubikcv").mkdir(parents=True)
+        (tmp_path / d / "src" / "rubikcv" / "__init__.py").write_text("")
+        (tmp_path / d / "pyproject.toml").write_text("")
+    (tmp_path / "notebook-v4" / "last.pt").write_bytes(b"V4")
+    assert Path(g["find_input"]("src", str(tmp_path))) == tmp_path / "rubikcv-src"
