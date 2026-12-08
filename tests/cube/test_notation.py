@@ -63,3 +63,34 @@ def test_moved_facelets_are_in_the_colour_frame():
 def test_parse_rejects_unknown():
     with pytest.raises(ValueError):
         parse_tokens("R Q")
+
+
+def test_repair_finds_duplicated_double_turn():
+    from rubikcv.cube.notation import is_solved, repair_to_solved
+    start = apply_tokens(SOLVED, "R U F' L2 D B".split())
+    sol = "B' D' L2 F U' R'".split()
+    assert is_solved(apply_tokens(start, sol))
+    bad = sol[:1] + ["D'", "D'", "D2"] + sol[2:]          # injected 'D D D2'-style run error
+    fixed, runs = repair_to_solved(start, bad)
+    assert is_solved(apply_tokens(start, fixed)) and runs == [1]
+
+
+def test_repair_leaves_a_correct_solve_alone():
+    from rubikcv.cube.notation import repair_to_solved
+    start = apply_tokens(SOLVED, ["R"])
+    assert repair_to_solved(start, ["R'"]) == (["R'"], [])
+
+
+def test_repair_two_runs():
+    from rubikcv.cube.notation import is_solved, repair_to_solved
+    start = apply_tokens(SOLVED, "R U F' L2 D B".split())
+    bad = "B D' L2 F U2 R'".split()                       # B' and U' both written wrong
+    fixed, runs = repair_to_solved(start, bad)
+    assert is_solved(apply_tokens(start, fixed)) and runs == [0, 4]
+    assert repair_to_solved(start, bad, max_runs=1) is None
+
+
+def test_repair_none_when_too_broken():
+    from rubikcv.cube.notation import repair_to_solved
+    start = apply_tokens(SOLVED, "R U F' L2 D B".split())
+    assert repair_to_solved(start, "U R".split(), max_runs=1) is None

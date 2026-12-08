@@ -112,3 +112,70 @@ def moved_facelets(state_before: str, token: str) -> np.ndarray:
         return np.zeros(54, bool)
     layers = ({1}, {-1}, {0}, {0, 1}, {-1, 0})[cls % 5]
     return block_sticker_mask(Block(cls // 5, frozenset(layers)))
+
+
+def is_solved(state: str) -> bool:
+    return all(len(set(state[i:i + 9])) == 1 for i in range(0, 54, 9))
+
+
+_AMOUNT = {"": 1, "2": 2, "'": 3}
+_SUFFIX = {1: "", 2: "2", 3: "'"}
+
+
+def repair_to_solved(start: str, tokens: list[str], max_runs: int = 2) -> tuple[list[str], list[int]] | None:
+    """Change the net amount of at most `max_runs` (<= 2) same-letter runs so the sequence ends
+    solved -> (tokens, changed run indices): fewest runs, then earliest. None if impossible."""
+    if is_solved(apply_tokens(start, tokens)):
+        return list(tokens), []
+    runs: list[list[str]] = []
+    for t in tokens:
+        if runs and runs[-1][0][0] == t[0]:
+            runs[-1].append(t)
+        else:
+            runs.append([t])
+    n = len(runs)
+    perms = []
+    for run in runs:
+        p = np.arange(54)
+        for t in run:
+            p = p[token_perm(t)]
+        perms.append(p)
+    suffix = [np.arange(54)] * (n + 1)              # suffix[i]: runs i.. as one permutation
+    for i in range(n - 1, -1, -1):
+        suffix[i] = perms[i][suffix[i + 1]]
+    colours = np.array([FACES.index(c) for c in start])
+    before = [colours]
+    for p in perms:
+        before.append(before[-1][p])
+
+    def alternatives(i):
+        letter = runs[i][0][0]
+        net = sum(_AMOUNT[t[1:]] for t in runs[i]) % 4
+        for a in range(4):
+            if a != net:
+                new = [letter + _SUFFIX[a]] if a else []
+                yield new, token_perm(new[0]) if new else np.arange(54)
+
+    def solved(c):
+        faces = c.reshape(6, 9)
+        return bool((faces == faces[:, :1]).all())
+
+    def rebuild(changes):
+        return [t for i, run in enumerate(runs) for t in changes.get(i, run)]
+
+    if max_runs >= 1:
+        for i in range(n):
+            for new, p in alternatives(i):
+                if solved(before[i][p][suffix[i + 1]]):
+                    return rebuild({i: new}), [i]
+    if max_runs >= 2:
+        alts = [list(alternatives(i)) for i in range(n)]
+        for i in range(n):
+            for new_i, p_i in alts[i]:
+                state = before[i][p_i]
+                for j in range(i + 1, n):
+                    for new_j, p_j in alts[j]:
+                        if solved(state[p_j][suffix[j + 1]]):
+                            return rebuild({i: new_i, j: new_j}), [i, j]
+                    state = state[perms[j]]
+    return None
