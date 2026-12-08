@@ -116,3 +116,34 @@ def test_write_pseudo_writes_a_loadable_shard(scene, tmp_path):
     assert float(b["coord_mask"].sum()) == 0.0
     s = b["seg"]
     assert (s == IGNORE).any() and ((s >= 2) & (s <= 7)).any() and (s == 0).any()
+
+
+def test_seg_label_skips_moved_facelets(scene):
+    from rubikcv.cube.geometry import sticker_centers
+    from rubikcv.learn.pseudo import IGNORE, seg_label
+    st, pose, K, p, box, _, _ = scene
+    skip = np.zeros(54, bool)
+    skip[18:27] = True                                       # the whole F face, which faces the camera
+    full, n_full = seg_label(p, pose, K, st, box)
+    lab, n = seg_label(p, pose, K, st, box, skip=skip)
+    assert n == n_full - 9
+    x0, y0, x1, y1 = box
+    cam = sticker_centers()[skip] * [1, 1, 1] + [0.2, 0.2, 0]        # off the centre hole
+    uv = (cam @ pose.R.T + pose.t) @ K.T
+    xy = ((uv[:, :2] / uv[:, 2:]) - [x0, y0]) * 256 / (x1 - x0)
+    px = np.round(xy).astype(int)
+    assert (lab[px[:, 1], px[:, 0]] == IGNORE).all()
+    assert (full[px[:, 1], px[:, 0]] != IGNORE).any()
+
+
+def test_angle_mask_zeroes_angle_loss():
+    torch = pytest.importorskip("torch")
+    from rubikcv.learn.data import compute_loss
+    out = {"heat": torch.zeros(2, 8, 64, 64), "vis": torch.zeros(2, 8), "seg": torch.zeros(2, 8, 64, 64),
+           "block": torch.zeros(2, 16), "angle": torch.zeros(2, 2)}
+    batch = {"heat": torch.zeros(2, 8, 64, 64), "vis": torch.zeros(2, 8),
+             "seg": torch.zeros(2, 64, 64, dtype=torch.long), "block": torch.tensor([0, 15]),
+             "angle": torch.tensor([[9.0, 9.0], [0.0, 0.0]]), "angle_mask": torch.tensor([0.0, 1.0])}
+    assert float(compute_loss(out, batch)[1]["angle"]) == 0.0
+    batch["angle_mask"] = torch.tensor([1.0, 1.0])
+    assert float(compute_loss(out, batch)[1]["angle"]) == 162.0

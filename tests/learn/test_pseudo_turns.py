@@ -1,0 +1,92 @@
+import json
+
+import cv2
+import numpy as np
+import pytest
+
+from rubikcv.cube.model import SOLVED, apply_moves
+from rubikcv.learn import pseudo_turns
+from rubikcv.learn.turn_sources import TurnSource, sequence
+from rubikcv.sim.synth import default_K, look_at_pose
+from rubikcv.vision.dense_pose import box_from_pose
+from rubikcv.vision.perceive import Perception, facelet_probs
+
+START = apply_moves(SOLVED, "R U F' L2 D B")
+POSE = look_at_pose((5, 4, 8))
+STILL, TURN = 12, 6
+
+
+@pytest.fixture(scope="module")
+def renders():
+    pytest.importorskip("moderngl")
+    from rubikcv.sim.gl import GLRenderer, Scene
+    K = default_K(640, 480)
+    box = box_from_pose(POSE, K)
+    x0, y0, x1, y1 = box
+    k = 256 / (x1 - x0)
+    out = []
+    r = GLRenderer((640, 480))
+    try:
+        for state in (START, apply_moves(START, "R")):
+            fr = r.render(state, POSE, K, None, Scene(logo=False))
+            seg = cv2.warpAffine(fr.seg, np.array([[k, 0, -k * x0], [0, k, -k * y0]]), (256, 256),
+                                 flags=cv2.INTER_NEAREST)
+            prob = np.eye(8, dtype=np.float32)[seg.reshape(64, 4, 64, 4)[:, 0, :, 0]].transpose(2, 0, 1)
+            p = Perception(corners=np.full((8, 2), np.nan), pose=POSE, seg_prob=prob,
+                           crop_to_frame=np.array([[1 / k, 0, x0], [0, 1 / k, y0], [0, 0, 1.0]]),
+                           block=15, block_prob=1.0, angle=0.0, ms=0.0, pose_source="dense")
+            out.append((fr.image, p))
+    finally:
+        r.release()
+    return K, box, out
+
+
+def _fake_readings(renders, src):
+    K, box, ((_, p0), (_, p1)) = renders
+    states, moved, _, _ = sequence(src)
+    pr0 = facelet_probs(p0, POSE, K, None)
+    turning = pr0.copy()
+    for i in np.flatnonzero(moved[0] & ~np.isnan(pr0[:, 0])):
+        wrong = next(c for c in range(6) if c not in (states[0][i], states[1][i]))
+        turning[i] = np.eye(6)[wrong]
+    frames = [(pr0, p0)] * STILL + [(turning, p0)] * TURN + [(facelet_probs(p1, POSE, K, None), p1)] * STILL
+    return (np.stack([f[0] for f in frames]),
+            [(i, p, POSE, box, K) for i, (_, p) in enumerate(frames)])
+
+
+def test_write_turn_pseudo_rows(renders, tmp_path, monkeypatch):
+    torch = pytest.importorskip("torch")
+    from rubikcv.learn.data import SynthDataset
+    _, _, ((img0, _), (img1, _)) = renders
+    sources = []
+    for name, test in (("train", False), ("held", True)):
+        vw = cv2.VideoWriter(str(tmp_path / f"{name}.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), 30, (640, 480))
+        for i in range(2 * STILL + TURN):
+            vw.write(img0 if i < STILL + TURN else img1)
+        vw.release()
+        sources.append(TurnSource(tmp_path / f"{name}.mp4", 0.0, None, START, ["R"], False, test, name))
+    monkeypatch.setattr(pseudo_turns, "read_frames", lambda src, per: _fake_readings(renders, src))
+    c = pseudo_turns.write_turn_pseudo(sources, None, tmp_path / "out", jitter=1, turn_jitter=3)
+    assert c["sources"] == 2 and c["steps_used"] == c["steps_total"] == 2 and c["cut_sources"] == 0
+    rows = [json.loads(s) for s in (tmp_path / "out" / "shard0000" / "labels.jsonl").read_text().splitlines()]
+    turn = [r for r in rows if r["block"] != 15]
+    still = [r for r in rows if r["block"] == 15]
+    assert len(turn) == c["turn_crops"] == TURN * 4 and len(still) == c["still_crops"] == 2 * 4 * 2
+    assert all(r["block"] == 0 and r["angle"] == 0.0 and r["angle_known"] is False and r["pseudo"]
+               and r["source"] == "train" and r["step"] == 0 for r in turn)
+    assert all("angle_known" not in r for r in still)
+    assert not any("held" in r["id"] for r in rows)
+    item = SynthDataset(tmp_path / "out")[rows.index(turn[0])]
+    assert float(item["angle_mask"]) == 0.0 and int(item["block"]) == 0
+    held, = json.loads((tmp_path / "out" / "manifest-turns-test.json").read_text())
+    assert held["name"] == "held" and [(s["first"], s["end"], s["block"]) for s in held["segments"]] == [
+        (0, STILL, 15), (STILL, STILL + TURN, 0), (STILL + TURN, 2 * STILL + TURN, 15)]
+
+
+def test_source_with_too_few_frames_is_skipped(tmp_path, monkeypatch):
+    src = TurnSource(tmp_path / "v.mp4", 0.0, None, START, ["R", "U", "F"], False, False, "short")
+    monkeypatch.setattr(pseudo_turns, "read_frames",
+                        lambda s, per: (np.full((3, 54, 6), np.nan), [(i, None, None, None, np.eye(3))
+                                                                      for i in range(3)]))
+    c = pseudo_turns.write_turn_pseudo([src], None, tmp_path / "out")
+    assert c["cut_sources"] == 1 and c["turn_crops"] == c["still_crops"] == 0 and c["steps_total"] == 3

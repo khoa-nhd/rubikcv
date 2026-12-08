@@ -111,6 +111,15 @@ def build_parser() -> argparse.ArgumentParser:
                     help="keep a frame when this share of its readable facelets already matches the state")
     pl.add_argument("--jitter", type=int, default=1, help="extra randomly shifted/scaled crops per frame")
 
+    pt = sub.add_parser("pseudo-label-turns",
+                        help="real crops with layer-turn labels from videos with known move sequences")
+    pt.add_argument("--model", required=True, help="perception ONNX file (dense)")
+    pt.add_argument("--out", required=True, help="output folder (SynthDataset layout)")
+    pt.add_argument("--clips", default="data/clips/manifest.json", help="`rubikcv collect` manifest")
+    pt.add_argument("--mydata", default="data/mydata", help="folder with manifest.json and solve/")
+    pt.add_argument("--jitter", type=int, default=1, help="extra crops per still frame")
+    pt.add_argument("--turn-jitter", type=int, default=3, help="extra crops per turning frame")
+
     es = sub.add_parser("eval-synth", help="pose metrics of the perception model on synthetic crops")
     es.add_argument("data", help="synthetic dataset root (shardNNNN/ with R, t, K labels)")
     es.add_argument("--model", required=True, help="perception ONNX file")
@@ -499,6 +508,36 @@ def cmd_pseudo_label(a) -> None:
         print(f"score unseen clips with: rubikcv eval-known {Path(a.manifest).parent / 'manifest-test.json'} --model ...")
 
 
+def cmd_pseudo_label_turns(a) -> None:
+    from .learn.pseudo import write_pseudo
+    from .learn.pseudo_turns import write_turn_pseudo
+    from .learn.turn_sources import collect_sources, mydata_scramble_sources, mydata_solve_sources
+    from .vision.perceive import Perceiver
+    if a.jitter < 0 or a.turn_jitter < 0:
+        raise SystemExit("--jitter and --turn-jitter must be at least 0")
+    clips, mydata = Path(a.clips), Path(a.mydata)
+    sources = []
+    if clips.exists():
+        sources += collect_sources(clips)
+    if (mydata / "manifest.json").exists():
+        sources += mydata_scramble_sources(mydata / "manifest.json")
+    if (mydata / "solve").is_dir():
+        sources += mydata_solve_sources(mydata / "solve")
+    if not sources:
+        raise SystemExit(f"no videos with known moves under {clips} or {mydata}")
+    per = Perceiver(Path(a.model))
+    if not per.dense:
+        raise SystemExit("pseudo-label-turns needs a dense model (coord/conf outputs)")
+    shard = "shard0000"
+    if clips.exists():                          # the known-state still phase, as `pseudo-label`
+        c = write_pseudo(clips, per, a.out, jitter=a.jitter)
+        print(f"still phase of {clips}: crops {c['crops']}  held-out clips {c['test_clips']}", flush=True)
+        shard = "shard0001"
+    c = write_turn_pseudo(sources, per, a.out, jitter=a.jitter, turn_jitter=a.turn_jitter, shard=shard)
+    print("  ".join(f"{k} {v}" for k, v in c.items()))
+    print(f"score the turn head with: rubikcv eval-turns {Path(a.out) / 'manifest-turns-test.json'} --model ...")
+
+
 def cmd_eval_synth(a) -> None:
     from .eval.synth_pose import evaluate_synth
     from .vision.perceive import Perceiver
@@ -521,6 +560,7 @@ def main(argv=None) -> None:
     {"run": cmd_run, "calibrate": cmd_calibrate, "replay": cmd_replay,
      "record": cmd_record, "collect": cmd_collect, "eval": cmd_eval, "scramble": cmd_scramble,
      "label": cmd_label, "eval-perception": cmd_eval_perception, "eval-known": cmd_eval_known, "pseudo-label": cmd_pseudo_label,
+     "pseudo-label-turns": cmd_pseudo_label_turns,
      "eval-synth": cmd_eval_synth,
      "synth-dataset": cmd_synth_dataset}[a.command](a)
 

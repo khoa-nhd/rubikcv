@@ -51,11 +51,13 @@ def _score(p: Perception, pose: Pose, K: np.ndarray, truth: np.ndarray, rows) ->
     return float(np.log(q).mean()), int(k.sum())
 
 
-def refine_to_state(p: Perception, pose: Pose, K: np.ndarray, truth: np.ndarray, rounds: int = 2) -> Pose:
+def refine_to_state(p: Perception, pose: Pose, K: np.ndarray, truth: np.ndarray, rounds: int = 2,
+                    only: np.ndarray | None = None) -> Pose:
     """Greedy coordinate search (rotation +-1.5/3 deg about each camera axis, translation +-1.5/3 %
     along each) maximising the mean log P(expected colour) over the facelets readable at `pose`;
-    a step may not lose more than 20 % of them."""
-    rows = np.flatnonzero(~np.isnan(facelet_probs(p, pose, K, None)[:, 0]))
+    a step may not lose more than 20 % of them. `only` (54,) bool limits the facelets used."""
+    readable = ~np.isnan(facelet_probs(p, pose, K, None)[:, 0])
+    rows = np.flatnonzero(readable if only is None else readable & only)
     best, n0 = _score(p, pose, K, truth, rows)
     if n0 == 0:
         return pose
@@ -87,9 +89,11 @@ def _project(pose: Pose, K: np.ndarray, pts: np.ndarray, frame_to_crop: np.ndarr
     return uv @ frame_to_crop[:2, :2].T + frame_to_crop[:2, 2]
 
 
-def seg_label(p: Perception, pose: Pose, K: np.ndarray, state: str, box) -> tuple[np.ndarray, int]:
+def seg_label(p: Perception, pose: Pose, K: np.ndarray, state: str, box,
+              skip: np.ndarray | None = None, bg_margin: float = BG_MARGIN) -> tuple[np.ndarray, int]:
     """(256 x 256 uint8 seg label for the crop `box`, number of labelled facelets). `p` is the
-    perception the occlusion check reads; its crop may differ from `box`."""
+    perception the occlusion check reads; its crop may differ from `box`. Facelets in `skip`
+    (54,) bool (a turning layer) are left IGNORE."""
     x0, y0, x1, y1 = (float(v) for v in box)
     k = CROP / (0.5 * ((x1 - x0) + (y1 - y0)))
     f2c = np.array([[k, 0, -k * x0], [0, k, -k * y0], [0, 0, 1.0]])
@@ -99,7 +103,7 @@ def seg_label(p: Perception, pose: Pose, K: np.ndarray, state: str, box) -> tupl
         return lab, 0
     h = cv2.convexHull(hull.astype(np.float32)).reshape(-1, 2)
     c = h.mean(0)
-    grown = np.round((c + (h - c) * BG_MARGIN) * 16).astype(np.int32)
+    grown = np.round((c + (h - c) * bg_margin) * 16).astype(np.int32)
     inside = np.zeros((CROP, CROP), np.uint8)
     cv2.fillConvexPoly(inside, grown, 1, shift=4)
     lab[inside == 0] = 0
@@ -110,6 +114,8 @@ def seg_label(p: Perception, pose: Pose, K: np.ndarray, state: str, box) -> tupl
     p_f2c = np.linalg.inv(p.crop_to_frame)
     bg = p.seg_prob[0] + p.seg_prob[1]
     n = 0
+    if skip is not None:
+        facing &= ~skip
     for i in np.flatnonzero(facing):
         quad = cen[i] + (raw[i] - cen[i]) * FILL
         pq = _project(pose, K, quad, p_f2c)          # occlusion check on the net's own grid

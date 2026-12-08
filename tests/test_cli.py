@@ -197,3 +197,9 @@ def test_record_uses_30_fps_when_the_camera_reports_none(tmp_path, monkeypatch, 
     monkeypatch.setattr(cli.cv2, "VideoWriter", _FpsWriter)
     cli.main(["record", "--out", str(tmp_path / "clip.mp4")])
     assert seen == [30.0]
+
+
+def test_cli_pseudo_label_turns_parses():
+    from rubikcv.cli import build_parser
+    a = build_parser().parse_args(["pseudo-label-turns", "--model", "m.onnx", "--out", "o"])
+    assert (a.clips, a.mydata, a.jitter, a.turn_jitter) == ("data/clips/manifest.json", "data/mydata", 1, 3)

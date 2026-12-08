@@ -134,6 +134,7 @@ class SynthDataset(Dataset):
             "corner_mask": torch.tensor(float(corners_ok)),
             "block": torch.tensor(block, dtype=torch.long),
             "angle": torch.from_numpy(ang),
+            "angle_mask": torch.tensor(float(r.get("angle_known", True))),    # real turns: unknown
             "coord": torch.from_numpy(coord),
             "coord_mask": torch.from_numpy(coord_mask),
         }
@@ -199,6 +200,8 @@ def compute_loss(out: dict[str, torch.Tensor], batch: dict[str, torch.Tensor]):
         "block": F.cross_entropy(out["block"].float(), batch["block"]),
     }
     turning = (batch["block"] != NO_TURN).float()
+    if "angle_mask" in batch:
+        turning = turning * batch["angle_mask"].float()
     d2 = ((out["angle"].float() - batch["angle"]) ** 2).sum(-1)
     parts["angle"] = (d2 * turning).sum() / turning.sum().clamp(min=1.0)
     if "coord" in out and "coord_mask" in batch:
