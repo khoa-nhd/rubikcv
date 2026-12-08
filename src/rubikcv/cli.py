@@ -120,6 +120,10 @@ def build_parser() -> argparse.ArgumentParser:
     pt.add_argument("--jitter", type=int, default=1, help="extra crops per still frame")
     pt.add_argument("--turn-jitter", type=int, default=3, help="extra crops per turning frame")
 
+    et = sub.add_parser("eval-turns", help="turn-head accuracy on held-out videos with known moves")
+    et.add_argument("manifest", help="manifest-turns-test.json written by `pseudo-label-turns`")
+    et.add_argument("--model", required=True, help="perception ONNX file (dense)")
+
     es = sub.add_parser("eval-synth", help="pose metrics of the perception model on synthetic crops")
     es.add_argument("data", help="synthetic dataset root (shardNNNN/ with R, t, K labels)")
     es.add_argument("--model", required=True, help="perception ONNX file")
@@ -538,6 +542,15 @@ def cmd_pseudo_label_turns(a) -> None:
     print(f"score the turn head with: rubikcv eval-turns {Path(a.out) / 'manifest-turns-test.json'} --model ...")
 
 
+def cmd_eval_turns(a) -> None:
+    from .eval.turns import evaluate_turns
+    from .vision.perceive import Perceiver
+    try:
+        print(evaluate_turns(Path(a.manifest), Perceiver(Path(a.model))))
+    except FileNotFoundError as e:
+        raise SystemExit(str(e))
+
+
 def cmd_eval_synth(a) -> None:
     from .eval.synth_pose import evaluate_synth
     from .vision.perceive import Perceiver
@@ -560,7 +573,7 @@ def main(argv=None) -> None:
     {"run": cmd_run, "calibrate": cmd_calibrate, "replay": cmd_replay,
      "record": cmd_record, "collect": cmd_collect, "eval": cmd_eval, "scramble": cmd_scramble,
      "label": cmd_label, "eval-perception": cmd_eval_perception, "eval-known": cmd_eval_known, "pseudo-label": cmd_pseudo_label,
-     "pseudo-label-turns": cmd_pseudo_label_turns,
+     "pseudo-label-turns": cmd_pseudo_label_turns, "eval-turns": cmd_eval_turns,
      "eval-synth": cmd_eval_synth,
      "synth-dataset": cmd_synth_dataset}[a.command](a)
 
