@@ -146,3 +146,12 @@ def test_untracked_frame_feeds_nan(monkeypatch):
     pl = LearnedPipeline(fp, INTR)
     pl.process(FRAME, 0.0)
     assert seen == [] and pl.state == SOLVED
+
+
+def test_debug_has_timing():
+    pl = LearnedPipeline(FakePerceiver(_pose()), INTR)
+    pl.process(FRAME, 0.0)
+    ms = pl.last_debug["ms"]
+    assert set(ms) == {"perceive", "decode"}
+    assert all(isinstance(v, float) and v >= 0 for v in ms.values())
+    assert LearnedPipeline(FakePerceiver(None), INTR).process(FRAME, 0.0) is not None

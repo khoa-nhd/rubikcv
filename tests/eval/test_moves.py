@@ -63,3 +63,21 @@ def test_evaluate_skips_unfittable_source(monkeypatch, capsys):
     bad = TurnSource(Path("none.mp4"), 0.0, None, SOLVED, ["R", "M"][:1] + ["Q"], True, False, "bad")
     rep = evaluate_moves([bad], None, None, "m 1")
     assert rep.rows == [] and "bad" in capsys.readouterr().out
+
+
+def test_corrupt_cache_is_recomputed(monkeypatch, tmp_path):
+    calls = _counting(monkeypatch)
+    (tmp_path / "a.npz").write_bytes(b"not a zip at all")
+    p = read_probs(_src(), None, tmp_path, "m 1")
+    assert len(calls) == 1 and p.shape == (3, 54, 6)
+    assert read_probs(_src(), None, tmp_path, "m 1").shape == (3, 54, 6) and len(calls) == 1
+    assert [f.name for f in tmp_path.iterdir()] == ["a.npz"]
+
+
+def test_report_marks_partial_rows():
+    rep = MovesReport([MovesRow("a", True, 10.0, MoveScore(10, 1, True)),
+                       MovesRow("b", True, 5.0, MoveScore(4, 2, False), partial=True)])
+    lines = str(rep).splitlines()
+    assert lines[2].rstrip().endswith("partial") and "partial" not in lines[1]
+    test_line = next(l for l in lines if l.startswith("test"))
+    assert "final state 50.00%" in test_line and "non-partial only: 100.00%" in test_line

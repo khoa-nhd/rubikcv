@@ -5,6 +5,9 @@ Duck-types the v1 `Pipeline` (`process`, `reset`, `start_scan`, `state`, `mode`,
 """
 from __future__ import annotations
 
+import sys
+import time
+
 import numpy as np
 
 from . import events
@@ -19,9 +22,14 @@ LOST_FRAMES = 10      # consecutive frames without a dense pose before the track
 
 
 class LearnedPipeline:
-    def __init__(self, perceiver, intr: Intrinsics, state: str = SOLVED, moves: bool = True):
+    def __init__(self, perceiver, intr: Intrinsics, state: str = SOLVED, moves: bool = True,
+                 report_every: int = 0):
         self.perceiver, self.intr, self.state = perceiver, intr, state
         self._start, self._moves = state, moves
+        self._report_every = report_every
+        self._perceive_ms: list[float] = []
+        self._decode_ms: list[float] = []
+        self._t0 = time.perf_counter()
         self._K = np.asarray(intr.K, float)
         self.mode = "lost"
         self.last_debug: dict = {}
@@ -39,13 +47,14 @@ class LearnedPipeline:
         self.mode = "lost"
         self._clear()
         return [events.hello(), events.state(self.state, "reset"),
-                events.status("lost", "looking for the cube")]
+                events.status("lost", "show the cube; tracking from the start state (reset assumes the cube is in it)")]
 
     start_scan = reset
 
     def process(self, frame, ts: float) -> list[dict]:
-        p, box, _ = acquire(self.perceiver, frame, self._K, self._prev_pose, self._prev_box, self.state, True)
+        p, box, perceive_ms = acquire(self.perceiver, frame, self._K, self._prev_pose, self._prev_box, self.state, True)
         out: list[dict] = []
+        decode_ms = 0.0
         if p is not None and p.pose is not None and p.pose_source == "dense":
             self._prev_pose, self._prev_box, self._misses = p.pose, box, 0
             out.append(events.pose(quat_wxyz(p.pose.R), p.pose.t, True, ts))
@@ -53,7 +62,11 @@ class LearnedPipeline:
                 self.mode = "track"
                 out.append(events.status("track", "tracking the cube"))
             pose = p.pose
-            reading = facelet_probs(p, p.pose, self._K, None) if self._decoder else None
+            reading = None
+            if self._decoder:
+                t = time.perf_counter()
+                reading = facelet_probs(p, p.pose, self._K, None)
+                decode_ms += (time.perf_counter() - t) * 1e3
         else:
             self._misses += 1
             pose, reading = None, None
@@ -67,9 +80,27 @@ class LearnedPipeline:
         if self._decoder is not None:
             if reading is None:
                 reading = np.full((54, 6), np.nan)
-            for m in self._decoder.step(reading):
+            t = time.perf_counter()
+            committed = self._decoder.step(reading)
+            if reading is not None and not np.isnan(reading).all():
+                decode_ms += (time.perf_counter() - t) * 1e3
+            for m in committed:
                 self.state = apply_moves(self.state, [m])
                 self._history = (self._history + [m])[-10:]
                 out.append(events.move(m, ts))
-        self.last_debug = {"pose": pose, "intr": self.intr, "mode": self.mode, "moves": list(self._history)}
+        self.last_debug = {"pose": pose, "intr": self.intr, "mode": self.mode, "moves": list(self._history),
+                           "ms": {"perceive": float(perceive_ms), "decode": float(decode_ms)}}
+        self._tick(float(perceive_ms), decode_ms)
         return out
+
+    def _tick(self, perceive: float, decode: float) -> None:
+        if not self._report_every:
+            return
+        self._perceive_ms.append(perceive)
+        self._decode_ms.append(decode)
+        if len(self._perceive_ms) >= self._report_every:
+            now = time.perf_counter()
+            fps = len(self._perceive_ms) / max(now - self._t0, 1e-9)
+            print(f"run-v2: {fps:.1f} fps, perceive p50 {float(np.median(self._perceive_ms)):.1f} ms, "
+                  f"decode p50 {float(np.median(self._decode_ms)):.1f} ms", file=sys.stderr, flush=True)
+            self._perceive_ms, self._decode_ms, self._t0 = [], [], now

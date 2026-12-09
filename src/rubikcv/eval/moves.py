@@ -4,6 +4,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
+import os
+import tempfile
+import zipfile
+
 import numpy as np
 
 from ..cube.notation import apply_tokens, canonical
@@ -16,13 +20,23 @@ def read_probs(src: TurnSource, perceiver, cache: Path | None, model_tag: str) -
     """Per-frame colour probabilities (F, 54, 6), cached in `cache/<name>.npz` per model."""
     f = None if cache is None else Path(cache) / f"{src.name}.npz"
     if f is not None and f.exists():
-        with np.load(f) as z:
-            if str(z["model"]) == model_tag:
-                return z["probs"]
+        try:
+            with np.load(f) as z:
+                if str(z["model"]) == model_tag:
+                    return z["probs"]
+        except (zipfile.BadZipFile, OSError, KeyError, ValueError, EOFError):
+            pass                                     # unreadable cache: recompute and overwrite
     probs, _ = read_frames(src, perceiver)
     if f is not None:
         f.parent.mkdir(parents=True, exist_ok=True)
-        np.savez_compressed(f, probs=probs, model=np.array(model_tag))
+        fd, tmp = tempfile.mkstemp(suffix=".npz", dir=f.parent)
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                np.savez_compressed(fh, probs=probs, model=np.array(model_tag))
+            os.replace(tmp, f)
+        except BaseException:
+            Path(tmp).unlink(missing_ok=True)
+            raise
     return probs
 
 
@@ -41,14 +55,20 @@ class MovesRow:
     test: bool
     seconds: float
     score: MoveScore
+    partial: bool = False       # the video may stop before the last move
 
 
 def _totals(rows: list[MovesRow]) -> str:
+    full = [r for r in rows if not r.partial]
+    tail = ""
+    if len(full) != len(rows):
+        okf = f"{sum(r.score.final_ok for r in full) / len(full):.2%}" if full else "n/a"
+        tail = f"  [final state, non-partial only: {okf} ({len(full)} videos)]"
     ref = sum(r.score.ref_n for r in rows)
     edits = sum(r.score.edits for r in rows)
     acc = 1 - edits / ref if ref else float("nan")
     ok = sum(r.score.final_ok for r in rows) / len(rows)
-    return f"moves {ref:>5}  edits {edits:>4}  accuracy {acc:.2%}  final state {ok:.2%}  ({len(rows)} videos)"
+    return f"moves {ref:>5}  edits {edits:>4}  accuracy {acc:.2%}  final state {ok:.2%}  ({len(rows)} videos)" + tail
 
 
 @dataclass
@@ -62,7 +82,8 @@ class MovesReport:
             acc = 1 - s.edits / s.ref_n if s.ref_n else float("nan")
             rate = s.ref_n / r.seconds if r.seconds > 0 else float("nan")
             lines.append(f"{r.name:<28} {s.ref_n:>5} {s.edits:>5} {acc:>7.2%} "
-                         f"{'ok' if s.final_ok else 'WRONG':>5} {rate:>7.2f}")
+                         f"{'ok' if s.final_ok else 'WRONG':>5} {rate:>7.2f}"
+                         + ("  partial" if r.partial else ""))
         for label, flag in (("train", False), ("test", True)):
             part = [r for r in self.rows if r.test == flag]
             lines.append(f"{label:<6} " + (_totals(part) if part else "no videos"))
@@ -92,6 +113,6 @@ def evaluate_moves(sources: list[TurnSource], perceiver, cache: Path | None, mod
         probs = read_probs(src, perceiver, cache, model_tag)
         got, final_got = decode(probs, canonical(src.start), **decoder_kw)
         rows.append(MovesRow(src.name, src.test, _seconds(src, len(probs)),
-                             score(ref, got, final_ref, final_got)))
+                             score(ref, got, final_ref, final_got), src.partial_end))
         print(f"{src.name}: ref {len(ref)} got {len(got)}", flush=True)
     return MovesReport(rows)

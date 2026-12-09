@@ -16,6 +16,7 @@ import numpy as np
 
 from .cube.model import SOLVED, parse_moves
 from .debug_overlay import draw_overlay
+from .moves.decode import BEAM, COMMIT_MARGIN, MOVE_PENALTY
 from .pipeline import Pipeline
 from .server import EventServer
 from .sim.synth import default_K
@@ -136,9 +137,9 @@ def build_parser() -> argparse.ArgumentParser:
     em.add_argument("--clips", default="data/clips/manifest.json", help="`rubikcv collect` manifest")
     em.add_argument("--mydata", default="data/mydata", help="folder with manifest.json and solve/")
     em.add_argument("--cache", default="data/eval/moves-cache", help="folder for cached per-frame readings")
-    em.add_argument("--beam", type=int, default=64)
-    em.add_argument("--move-penalty", type=float, default=-8)
-    em.add_argument("--commit-margin", type=float, default=20)
+    em.add_argument("--beam", type=int, default=BEAM)
+    em.add_argument("--move-penalty", type=float, default=MOVE_PENALTY)
+    em.add_argument("--commit-margin", type=float, default=COMMIT_MARGIN)
 
     es = sub.add_parser("eval-synth", help="pose metrics of the perception model on synthetic crops")
     es.add_argument("data", help="synthetic dataset root (shardNNNN/ with R, t, K labels)")
@@ -318,7 +319,7 @@ def cmd_run_v2(a) -> None:
         cap.release()
         raise SystemExit(f"cannot read camera {a.camera}")
     size = (frame.shape[1], frame.shape[0])
-    pipe = LearnedPipeline(per, _intrinsics(size), a.state, moves=not a.no_moves)
+    pipe = LearnedPipeline(per, _intrinsics(size), a.state, moves=not a.no_moves, report_every=150)
     reader = LatestFrameReader(cap)
     try:
         serve_pipeline(pipe, reader.frames, pipe.reset(), a.host, a.port, not a.no_debug)
