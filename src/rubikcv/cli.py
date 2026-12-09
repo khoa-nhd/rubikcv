@@ -44,6 +44,7 @@ def build_parser() -> argparse.ArgumentParser:
     run2.add_argument("--camera", type=int, default=0)
     run2.add_argument("--model", default="models/v5/perception-m1.onnx")
     run2.add_argument("--state", default=SOLVED, help="54 facelets the cube starts in")
+    run2.add_argument("--no-moves", action="store_true", help="track the pose only, do not decode layer turns")
     server_args(run2)
 
     cal = sub.add_parser("calibrate", help="chessboard calibration (Space: capture, Enter: solve)")
@@ -317,7 +318,7 @@ def cmd_run_v2(a) -> None:
         cap.release()
         raise SystemExit(f"cannot read camera {a.camera}")
     size = (frame.shape[1], frame.shape[0])
-    pipe = LearnedPipeline(per, _intrinsics(size), a.state)
+    pipe = LearnedPipeline(per, _intrinsics(size), a.state, moves=not a.no_moves)
     reader = LatestFrameReader(cap)
     try:
         serve_pipeline(pipe, reader.frames, pipe.reset(), a.host, a.port, not a.no_debug)

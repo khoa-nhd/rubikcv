@@ -18,6 +18,11 @@ def test_run_v2_defaults():
     assert (a.state, a.port, a.no_debug, a.camera) == (SOLVED, 8765, False, 0)
 
 
+def test_run_v2_no_moves_flag():
+    assert build_parser().parse_args(["run-v2"]).no_moves is False
+    assert build_parser().parse_args(["run-v2", "--no-moves"]).no_moves is True
+
+
 def _no_camera(monkeypatch):
     import rubikcv.cli as cli
 

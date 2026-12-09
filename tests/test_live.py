@@ -1,12 +1,13 @@
 import numpy as np
 
 from rubikcv import events
-from rubikcv.cube.model import SOLVED
+from rubikcv.cube.model import SOLVED, apply_moves
 from rubikcv.live import LOST_FRAMES, LearnedPipeline
 from rubikcv.pipeline import quat_wxyz
 from rubikcv.sim.synth import look_at_pose
 from rubikcv.vision.camera import Intrinsics
 from rubikcv.vision.perceive import Perception
+from tests.moves.helpers import reading, turning
 
 FRAME = np.zeros((48, 64, 3), np.uint8)
 INTR = Intrinsics(K=np.array([[60.0, 0, 32], [0, 60.0, 24], [0, 0, 1]]), dist=np.zeros(5), size=(64, 48))
@@ -84,3 +85,64 @@ def test_debug_has_pose_and_intr():
     pl.process(FRAME, 0.0)
     assert pl.last_debug["pose"] is pose and pl.last_debug["intr"] is INTR
     assert pl.last_debug["mode"] == "track"
+
+
+R_STATE = apply_moves(SOLVED, "R")
+R_FRAMES = [reading(SOLVED)] * 10 + [turning(SOLVED, "R")] * 4 + [reading(R_STATE)] * 10
+
+
+def _script(monkeypatch, frames):
+    it = iter(frames)
+    monkeypatch.setattr("rubikcv.live.facelet_probs", lambda *a, **k: next(it))
+
+
+def _run(pl, n):
+    evs = []
+    for i in range(n):
+        evs += pl.process(FRAME, float(i))
+    return evs
+
+
+def test_moves_emitted_live(monkeypatch):
+    _script(monkeypatch, R_FRAMES)
+    pl = LearnedPipeline(FakePerceiver(_pose()), INTR)
+    evs = _run(pl, len(R_FRAMES))
+    assert [e["move"] for e in _of(evs, "move")] == ["R"]
+    assert pl.state == R_STATE
+    assert pl.last_debug["moves"] == ["R"]
+
+
+def test_identity_uses_decoded_state(monkeypatch):
+    _script(monkeypatch, R_FRAMES)
+    fp = FakePerceiver(_pose())
+    pl = LearnedPipeline(fp, INTR)
+    _run(pl, len(R_FRAMES))
+    assert fp.states[0] == SOLVED and fp.states[-1] == R_STATE
+
+
+def test_no_moves_flag(monkeypatch):
+    _script(monkeypatch, R_FRAMES)
+    pl = LearnedPipeline(FakePerceiver(_pose()), INTR, moves=False)
+    evs = _run(pl, len(R_FRAMES))
+    assert _of(evs, "move") == [] and pl.state == SOLVED
+
+
+def test_reset_restarts_decoder(monkeypatch):
+    frames = R_FRAMES + [reading(SOLVED)] * 10 + [turning(SOLVED, "U")] * 4 + [reading(apply_moves(SOLVED, "U"))] * 10
+    _script(monkeypatch, frames)
+    pl = LearnedPipeline(FakePerceiver(_pose()), INTR)
+    _run(pl, len(R_FRAMES))
+    assert pl.state == R_STATE
+    evs = pl.reset()
+    assert evs[1]["facelets"] == SOLVED and pl.state == SOLVED
+    evs = _run(pl, len(frames) - len(R_FRAMES))
+    assert [e["move"] for e in _of(evs, "move")] == ["U"]
+
+
+def test_untracked_frame_feeds_nan(monkeypatch):
+    seen = []
+    monkeypatch.setattr("rubikcv.live.facelet_probs", lambda *a, **k: seen.append(1) or reading(SOLVED))
+    fp = FakePerceiver(None)
+    pl = LearnedPipeline(fp, INTR)
+    pl.process(FRAME, 0.0)
+    assert seen == [] and pl.state == SOLVED
