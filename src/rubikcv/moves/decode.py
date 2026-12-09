@@ -16,9 +16,10 @@ from ..cube.model import ALL_MOVES, sequence_perm
 from ..cube.notation import _WHOLE
 from ..learn.align import FLOOR, TURN_PENALTY
 
-BEAM = 64
-MOVE_PENALTY = -8.0
-COMMIT_MARGIN = 20.0
+# tuned with eval-moves on real videos (data/eval/moves/tuning.txt), 2026-12-09
+BEAM = 512
+MOVE_PENALTY = -25.0
+COMMIT_MARGIN = 60.0
 
 _N = len(ALL_MOVES)
 _PERMS = np.stack([sequence_perm([m]) for m in ALL_MOVES])        # (18, 54): new = state[perm]

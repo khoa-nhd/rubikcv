@@ -136,7 +136,7 @@ def test_whole_cube_rotation_makes_no_moves():
 
 
 def test_rotations_off_keeps_old_behaviour():
-    dec = MoveDecoder(SOLVED, rotations=False)
+    dec = MoveDecoder(SOLVED, rotations=False, beam=64, move_penalty=-8.0, commit_margin=20.0)
     for p in _rotated_three_moves():
         dec.step(p)
     dec.finish()
