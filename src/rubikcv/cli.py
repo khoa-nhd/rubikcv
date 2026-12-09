@@ -40,6 +40,12 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--camera", type=int, default=0)
     server_args(run)
 
+    run2 = sub.add_parser("run-v2", help="camera -> learned perception -> WebSocket server")
+    run2.add_argument("--camera", type=int, default=0)
+    run2.add_argument("--model", default="models/v5/perception-m1.onnx")
+    run2.add_argument("--state", default=SOLVED, help="54 facelets the cube starts in")
+    server_args(run2)
+
     cal = sub.add_parser("calibrate", help="chessboard calibration (Space: capture, Enter: solve)")
     cal.add_argument("--camera", type=int, default=0)
     cal.add_argument("--pattern", default="9x6", help="inner corners, cols x rows")
@@ -277,6 +283,35 @@ def cmd_run(a) -> None:
     reader = LatestFrameReader(cap)     # a slow frame skips camera frames, never lags behind
     try:
         serve_pipeline(pipe, reader.frames, pipe.start_scan(), a.host, a.port, not a.no_debug)
+    finally:
+        reader.close()
+        cap.release()
+    if reader.failed:
+        print(f"camera {a.camera} stopped delivering frames (unplugged or in use?)")
+
+
+def cmd_run_v2(a) -> None:
+    from .cube.validate import validate_facelets
+    from .live import LearnedPipeline
+    from .vision.perceive import Perceiver
+    if not Path(a.model).is_file():
+        raise SystemExit(f"model not found: {a.model}")
+    errors = validate_facelets(a.state)
+    if errors:
+        raise SystemExit(f"--state is not a legal cube state: {', '.join(errors)}")
+    per = Perceiver(Path(a.model))
+    if not per.dense:
+        raise SystemExit("run-v2 needs a dense model (coord/conf outputs)")
+    cap = open_camera(a.camera)
+    ok, frame = cap.read()
+    if not ok:
+        cap.release()
+        raise SystemExit(f"cannot read camera {a.camera}")
+    size = (frame.shape[1], frame.shape[0])
+    pipe = LearnedPipeline(per, _intrinsics(size), a.state)
+    reader = LatestFrameReader(cap)
+    try:
+        serve_pipeline(pipe, reader.frames, pipe.reset(), a.host, a.port, not a.no_debug)
     finally:
         reader.close()
         cap.release()
@@ -570,7 +605,7 @@ def cmd_synth_dataset(a) -> None:
 
 def main(argv=None) -> None:
     a = build_parser().parse_args(argv)
-    {"run": cmd_run, "calibrate": cmd_calibrate, "replay": cmd_replay,
+    {"run": cmd_run, "run-v2": cmd_run_v2, "calibrate": cmd_calibrate, "replay": cmd_replay,
      "record": cmd_record, "collect": cmd_collect, "eval": cmd_eval, "scramble": cmd_scramble,
      "label": cmd_label, "eval-perception": cmd_eval_perception, "eval-known": cmd_eval_known, "pseudo-label": cmd_pseudo_label,
      "pseudo-label-turns": cmd_pseudo_label_turns, "eval-turns": cmd_eval_turns,

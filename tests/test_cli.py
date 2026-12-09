@@ -10,6 +10,40 @@ def test_run_defaults():
     assert (a.camera, a.no_debug) == (1, True)
 
 
+def test_run_v2_defaults():
+    from rubikcv.cube.model import SOLVED
+    a = build_parser().parse_args(["run-v2"])
+    assert a.command == "run-v2"
+    assert a.model == "models/v5/perception-m1.onnx"
+    assert (a.state, a.port, a.no_debug, a.camera) == (SOLVED, 8765, False, 0)
+
+
+def _no_camera(monkeypatch):
+    import rubikcv.cli as cli
+
+    def boom(*args, **kw):
+        raise AssertionError("camera opened")
+    monkeypatch.setattr(cli, "open_camera", boom)
+
+
+def test_run_v2_rejects_missing_model(monkeypatch):
+    from rubikcv.cli import cmd_run_v2
+    _no_camera(monkeypatch)
+    a = build_parser().parse_args(["run-v2", "--model", "nothing.onnx"])
+    with pytest.raises(SystemExit, match="nothing.onnx"):
+        cmd_run_v2(a)
+
+
+def test_run_v2_rejects_bad_state(monkeypatch, tmp_path):
+    from rubikcv.cli import cmd_run_v2
+    _no_camera(monkeypatch)
+    model = tmp_path / "m.onnx"
+    model.write_bytes(b"x")
+    a = build_parser().parse_args(["run-v2", "--model", str(model), "--state", "U" * 53])
+    with pytest.raises(SystemExit):
+        cmd_run_v2(a)
+
+
 def test_calibrate():
     a = build_parser().parse_args(["calibrate", "--camera", "2"])
     assert (a.command, a.camera, a.pattern, a.out) == ("calibrate", 2, "9x6", "config/camera.json")
