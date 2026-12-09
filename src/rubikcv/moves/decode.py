@@ -4,13 +4,16 @@ The unknown-sequence counterpart of `learn.align`: a beam of hypotheses, each a 
 either still or turning by one face move, scored with the same still/turning emissions. Hypotheses
 that reach the same (state, turning move) are Viterbi-merged; a move is committed once every
 hypothesis close to the best agrees on it. Face moves never move centres, so states stay in the
-colour frame (URFDLB colour order). Pure numpy."""
+colour frame (URFDLB colour order). A reading taken under a wrong whole-cube identity is the true
+state re-indexed by a whole-cube rotation, so by default each candidate is scored under the best of
+the 24 re-indexings of the reading (a whole-cube rotation is never a move). Pure numpy."""
 from __future__ import annotations
 
 import numpy as np
 
 from ..cube.geometry import FACES
 from ..cube.model import ALL_MOVES, sequence_perm
+from ..cube.notation import _WHOLE
 from ..learn.align import FLOOR, TURN_PENALTY
 
 BEAM = 64
@@ -23,6 +26,8 @@ _MOVED = _PERMS != np.arange(54)                                  # (18, 54) the
 _KEPT = (~_MOVED).astype(float)                                   # (18, 54)
 _MOVED_F = _MOVED.astype(float)
 _LOG_UNIFORM = np.log(1 / 6)
+_ROT = np.stack(_WHOLE).astype(np.intp)                         # (24, 54): group, identity included
+_ID = np.arange(54)[None]
 _HASH = np.random.default_rng(0).integers(1, 2**63, size=54, dtype=np.uint64)
 
 
@@ -34,8 +39,10 @@ class MoveDecoder:
     """Feed `step` one (54, 6) probs frame at a time; read moves as they are committed."""
 
     def __init__(self, start: str, beam: int = BEAM, move_penalty: float = MOVE_PENALTY,
-                 turn_penalty: float = TURN_PENALTY, commit_margin: float = COMMIT_MARGIN):
+                 turn_penalty: float = TURN_PENALTY, commit_margin: float = COMMIT_MARGIN,
+                 rotations: bool = True):
         self.beam, self.move_penalty = beam, move_penalty
+        self._rot = _ROT if rotations else _ID
         self.turn_penalty, self.commit_margin = turn_penalty, commit_margin
         self.committed: list[str] = []
         self._reset(np.array([FACES.index(c) for c in start], np.uint8))
@@ -62,9 +69,11 @@ class MoveDecoder:
 
         if readable.any():
             logp = np.where(readable[:, None], np.log(np.maximum(np.nan_to_num(probs), FLOOR)), 0.0)
-            per = logp[np.arange(54), pool]                             # (P, 54)
-            still = per.sum(1)                                          # (P,)
-            turning = (per @ _KEPT.T + _MOVED_F @ readable * _LOG_UNIFORM
+            rot = self._rot                                             # (R, 54) re-indexings
+            per = logp[rot[:, None, :], pool[None]]                     # (R, P, 54)
+            still = per.sum(2).max(0)                                   # (P,)
+            moved = readable[rot].astype(float) @ _MOVED_F.T * _LOG_UNIFORM  # (R, 18)
+            turning = ((per @ _KEPT.T + moved[:, None]).max(0)
                        + self.turn_penalty)                              # (P, 18)
         else:
             still, turning = np.zeros(P), np.zeros((P, _N))

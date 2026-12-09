@@ -3,7 +3,7 @@ import numpy as np
 from rubikcv.cube.model import SOLVED, apply_moves
 from rubikcv.moves.decode import MoveDecoder
 
-from .helpers import reading, turning
+from .helpers import reading, rotated, turning
 
 
 def frames_for(moves, still=8, turn=4, start=SOLVED):
@@ -98,3 +98,46 @@ def test_commit_before_finish():
     _, _, stepped = decode(frames)
     when = next(f for f, new in enumerate(stepped) if "R" in new)
     assert when <= arrivals[0] + 15
+
+
+def _non_identity():
+    from rubikcv.cube.notation import _WHOLE
+    return [k for k, p in enumerate(_WHOLE) if not np.array_equal(p, np.arange(54))]
+
+
+def _rotated_three_moves():
+    k = np.random.default_rng(7).choice(_non_identity())
+    frames, _ = frames_for(["R", "U'", "F2"])
+    return [rotated(p, k) if i % 3 == 2 else p for i, p in enumerate(frames)]
+
+
+def test_whole_rotations_are_a_group():
+    from rubikcv.cube.notation import _WHOLE
+    perms = {tuple(p) for p in _WHOLE}
+    assert len(perms) == 24
+    for p in _WHOLE:
+        assert tuple(np.argsort(p)) in perms                 # inverse is in the set
+        for q in _WHOLE[:5]:
+            assert tuple(p[q]) in perms                       # closed under composition
+
+
+def test_rotated_frames_still_decode():
+    dec, moves, _ = decode(_rotated_three_moves())
+    assert moves == ["R", "U'", "F2"]
+    assert dec.best_state() == apply_moves(SOLVED, "R U' F2")
+
+
+def test_whole_cube_rotation_makes_no_moves():
+    k = _non_identity()[3]
+    frames = [reading(SOLVED)] * 20 + [rotated(reading(SOLVED), k)] * 20
+    dec, moves, _ = decode(frames)
+    assert moves == []
+    assert dec.best_state() == SOLVED
+
+
+def test_rotations_off_keeps_old_behaviour():
+    dec = MoveDecoder(SOLVED, rotations=False)
+    for p in _rotated_three_moves():
+        dec.step(p)
+    dec.finish()
+    assert dec.committed != ["R", "U'", "F2"]

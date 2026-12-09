@@ -19,3 +19,9 @@ def turning(state: str, move: str) -> np.ndarray:
     probs = reading(state)
     probs[sequence_perm([move]) != np.arange(54)] = 1 / 6
     return probs
+
+
+def rotated(probs: np.ndarray, k: int) -> np.ndarray:
+    """The reading as taken under a wrong identity: re-indexed by whole-cube rotation `k`."""
+    from rubikcv.cube.notation import _WHOLE
+    return np.asarray(probs)[_WHOLE[k]]
