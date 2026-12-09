@@ -1,0 +1,4 @@
+scramble
+F2 R B2 U' F2 B U B F2 D2 F2 U' F L U' D F' D' U' R2 L' U' B2 D2 L
+notation
+x2 r U' r' R D L D' U L' U L R' U R U R U' R' U R U' R' U2 F U' F' U2 R U' R' U R U' R' y' U' L' U U L U' L' U L U' B z R U R' U' f' R U2 R2 U' R2 U' R2 U2 R U2 D R2 U' R U' R U R' U R2 U D' R U' R' U2 U'
