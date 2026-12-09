@@ -237,3 +237,9 @@ def test_cli_pseudo_label_turns_parses():
     from rubikcv.cli import build_parser
     a = build_parser().parse_args(["pseudo-label-turns", "--model", "m.onnx", "--out", "o"])
     assert (a.clips, a.mydata, a.jitter, a.turn_jitter) == ("data/clips/manifest.json", "data/mydata", 1, 3)
+
+
+def test_eval_moves_args():
+    a = build_parser().parse_args(["eval-moves", "--model", "m.onnx"])
+    assert (a.clips, a.mydata, a.cache) == ("data/clips/manifest.json", "data/mydata", "data/eval/moves-cache")
+    assert (a.beam, a.move_penalty, a.commit_margin) == (64, -8, 20)

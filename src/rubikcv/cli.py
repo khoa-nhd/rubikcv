@@ -130,6 +130,15 @@ def build_parser() -> argparse.ArgumentParser:
     et.add_argument("manifest", help="manifest-turns-test.json written by `pseudo-label-turns`")
     et.add_argument("--model", required=True, help="perception ONNX file (dense)")
 
+    em = sub.add_parser("eval-moves", help="score the move decoder on videos with known move sequences")
+    em.add_argument("--model", required=True, help="perception ONNX file (dense)")
+    em.add_argument("--clips", default="data/clips/manifest.json", help="`rubikcv collect` manifest")
+    em.add_argument("--mydata", default="data/mydata", help="folder with manifest.json and solve/")
+    em.add_argument("--cache", default="data/eval/moves-cache", help="folder for cached per-frame readings")
+    em.add_argument("--beam", type=int, default=64)
+    em.add_argument("--move-penalty", type=float, default=-8)
+    em.add_argument("--commit-margin", type=float, default=20)
+
     es = sub.add_parser("eval-synth", help="pose metrics of the perception model on synthetic crops")
     es.add_argument("data", help="synthetic dataset root (shardNNNN/ with R, t, K labels)")
     es.add_argument("--model", required=True, help="perception ONNX file")
@@ -586,6 +595,33 @@ def cmd_eval_turns(a) -> None:
         raise SystemExit(str(e))
 
 
+def cmd_eval_moves(a) -> None:
+    from .eval.moves import evaluate_moves
+    from .learn.turn_sources import collect_sources, mydata_scramble_sources, mydata_solve_sources
+    from .vision.perceive import Perceiver
+    clips, mydata = Path(a.clips), Path(a.mydata)
+    sources = []
+    if clips.exists():
+        sources += collect_sources(clips)
+    if (mydata / "manifest.json").exists():
+        sources += mydata_scramble_sources(mydata / "manifest.json")
+    if (mydata / "solve").is_dir():
+        sources += mydata_solve_sources(mydata / "solve")
+    if not sources:
+        raise SystemExit(f"no videos with known moves under {clips} or {mydata}")
+    model = Path(a.model)
+    if not model.exists():
+        raise SystemExit(f"model not found: {model}")
+    per = Perceiver(model)
+    if not per.dense:
+        raise SystemExit("eval-moves needs a dense model (coord/conf outputs)")
+    cache = Path(a.cache)
+    cache.mkdir(parents=True, exist_ok=True)
+    tag = f"{model.name} {model.stat().st_size}"
+    print(evaluate_moves(sources, per, cache, tag, beam=a.beam, move_penalty=a.move_penalty,
+                         commit_margin=a.commit_margin))
+
+
 def cmd_eval_synth(a) -> None:
     from .eval.synth_pose import evaluate_synth
     from .vision.perceive import Perceiver
@@ -609,6 +645,7 @@ def main(argv=None) -> None:
      "record": cmd_record, "collect": cmd_collect, "eval": cmd_eval, "scramble": cmd_scramble,
      "label": cmd_label, "eval-perception": cmd_eval_perception, "eval-known": cmd_eval_known, "pseudo-label": cmd_pseudo_label,
      "pseudo-label-turns": cmd_pseudo_label_turns, "eval-turns": cmd_eval_turns,
+     "eval-moves": cmd_eval_moves,
      "eval-synth": cmd_eval_synth,
      "synth-dataset": cmd_synth_dataset}[a.command](a)
 
