@@ -178,3 +178,19 @@ def test_labelled_segments_rule():
     assert [s for s, _, _ in pseudo_turns.labelled_segments(path, checks)] == [0, 1, 5, 6]
     checks = ["neutral", "use", "accepted", "use", "rejected", "skip", "cut"]
     assert [s for s, _, _ in pseudo_turns.labelled_segments(path, checks)] == [1, 2, 3]
+
+
+def test_crops_drop_a_frame_whose_centre_disagrees(renders, monkeypatch):
+    """Centres never move under layer turns: a frame whose chosen identity reads a centre in another
+    colour than the state's is a wrong identity (or a wrong state) and gives no crops."""
+    K, _, ((_, p0), _) = renders
+    states, _, _, _ = sequence(TurnSource("v", 0.0, None, START, ["R"], False, False, "v"))
+    state = "".join("URFDLB"[i] for i in states[0])
+    pr = facelet_probs(p0, POSE, K, None)
+    c = next(i for i in (4, 13, 22, 31, 40, 49) if not np.isnan(pr[i, 0]))
+    lie = state[:c] + next(x for x in "URFDLB" if x != state[c]) + state[c + 1:]   # 53 of 54 agree
+    monkeypatch.setattr(pseudo_turns, "choose_identity", lambda p, pose, *a, **k: pose)
+    monkeypatch.setattr(pseudo_turns, "refine_to_state", lambda p, pose, *a, **k: pose)
+    rng = np.random.default_rng(0)
+    assert len(pseudo_turns._crops(p0, POSE, K, state, None, 0, rng)) == 1
+    assert pseudo_turns._crops(p0, POSE, K, lie, None, 0, rng) == []

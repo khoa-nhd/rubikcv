@@ -18,7 +18,7 @@ from ..cube.geometry import FACES
 from ..eval.known_state import _frames
 from ..vision.dense_pose import box_from_pose, choose_identity
 from ..vision.perceive import facelet_probs
-from .align import check_segments, emissions, segments, viterbi
+from .align import CENTRES, check_segments, emissions, segments, viterbi
 from .pseudo import _crop, _jitter, refine_to_state, seg_label
 from .turn_sources import TurnSource, read_frames, sequence
 
@@ -38,6 +38,9 @@ def _crops(p, pose, K, state: str, skip, n_extra: int, rng):
     if keep is not None:
         k &= keep
     if k.sum() < MIN_FACELETS or (pr[k].argmax(1) == truth[k]).mean() < MIN_AGREE:
+        return []
+    c = CENTRES[k[CENTRES]]
+    if (pr[c].argmax(1) != truth[c]).any():     # centres never move: a wrong one is a wrong identity
         return []
     if skip is not None:
         # the turning layer can cover stickers that stay: only label those the frame agrees with
