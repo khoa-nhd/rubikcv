@@ -67,7 +67,7 @@ class Alignment:
     turns_total: int
     still_accepted: int
     still_total: int
-    cut_at: int | None             # token index of the first cut
+    cut_at: int | None             # token index of the move into the first cut state
     path: np.ndarray
     checks: list[str]
 
@@ -92,14 +92,14 @@ def align_source(src: TurnSource, probs: np.ndarray, rotations: bool = True) -> 
     video has too few frames for the move list."""
     states, moved, _, idx = sequence(src)
     n = len(moved)
+    em = emissions(probs, states, moved, rotations)
     try:
-        path = viterbi(emissions(probs, states, moved, rotations),
-                       2 * (n - 1) if src.partial_end and n else 2 * n)
-    except ValueError:
+        path = viterbi(em, 2 * (n - 1) if src.partial_end and n else 2 * n)
+    except ValueError:                                  # too few frames for the move list
         return None
     checks = check_segments(probs, states, path, rotations)
     cut = next((s for s, c in enumerate(checks) if c == "cut"), None)
-    cut_at = None if cut is None else (idx[cut // 2] if cut // 2 < len(idx) else len(src.tokens))
+    cut_at = None if cut is None else (idx[cut // 2 - 1] if cut // 2 else 0)   # move into S_k
     tracked = float((~np.isnan(probs[..., 0])).any(-1).mean()) if len(probs) else 0.0
     return Alignment(src.name, bool(src.test), len(probs), tracked,
                      sum(c == "use" for c in checks[1::2]), n,

@@ -194,3 +194,23 @@ def test_crops_drop_a_frame_whose_centre_disagrees(renders, monkeypatch):
     rng = np.random.default_rng(0)
     assert len(pseudo_turns._crops(p0, POSE, K, state, None, 0, rng)) == 1
     assert pseudo_turns._crops(p0, POSE, K, lie, None, 0, rng) == []
+
+
+def test_align_source_cut_at_names_the_move_into_the_first_cut_state(monkeypatch):
+    """cut_at is the token index of the move that leads into the first cut still state."""
+    src = TurnSource("v.mp4", 0.0, None, START, ["R", "y", "U", "F"], False, False, "c")   # idx 0, 2, 3
+    probs = np.full((20, 54, 6), np.nan)
+    for k, want in ((2, 2), (1, 0), (0, 0), (3, 3)):
+        checks = ["accepted", "use"] * k + ["cut"] * (7 - 2 * k)
+        monkeypatch.setattr(pseudo_turns, "check_segments", lambda *a, c=checks, **kw: c)
+        assert pseudo_turns.align_source(src, probs).cut_at == want, k
+
+
+def test_align_source_only_short_video_means_none(monkeypatch):
+    """Only viterbi's 'too few frames' maps to None; an error inside emissions is a bug and surfaces."""
+    def broken(*a, **k):
+        raise ValueError("broken emissions")
+    monkeypatch.setattr(pseudo_turns, "emissions", broken)
+    src = TurnSource("v.mp4", 0.0, None, START, ["R"], False, False, "e")
+    with pytest.raises(ValueError, match="broken emissions"):
+        pseudo_turns.align_source(src, np.full((20, 54, 6), np.nan))
