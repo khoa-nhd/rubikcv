@@ -46,6 +46,7 @@ def build_parser() -> argparse.ArgumentParser:
     run2.add_argument("--model", default="models/v5/perception-m1.onnx")
     run2.add_argument("--state", default=SOLVED, help="54 facelets the cube starts in")
     run2.add_argument("--no-moves", action="store_true", help="track the pose only, do not decode layer turns")
+    run2.add_argument("--record", default=None, help="save the processed frames to this .mp4 (+ .json timestamps)")
     server_args(run2)
 
     cal = sub.add_parser("calibrate", help="chessboard calibration (Space: capture, Enter: solve)")
@@ -301,6 +302,29 @@ def cmd_run(a) -> None:
         print(f"camera {a.camera} stopped delivering frames (unplugged or in use?)")
 
 
+def recorded(make_frames: Callable[[threading.Event], Iterator], path: Path) -> Callable[[threading.Event], Iterator]:
+    """Wrap a frame source so every frame it yields is also written to `path` (mp4, 30 fps) and its
+    timestamp to `path` with a .json suffix, for replaying a live session offline."""
+    import json
+
+    def frames(stop):
+        writer, stamps = None, []
+        try:
+            for frame, ts in make_frames(stop):
+                if writer is None:
+                    Path(path).parent.mkdir(parents=True, exist_ok=True)
+                    writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), 30.0,
+                                             (frame.shape[1], frame.shape[0]))
+                writer.write(frame)
+                stamps.append(float(ts))
+                yield frame, ts
+        finally:
+            if writer is not None:
+                writer.release()
+                Path(path).with_suffix(".json").write_text(json.dumps(stamps), encoding="utf-8")
+    return frames
+
+
 def cmd_run_v2(a) -> None:
     from .cube.validate import validate_facelets
     from .live import LearnedPipeline
@@ -322,7 +346,8 @@ def cmd_run_v2(a) -> None:
     pipe = LearnedPipeline(per, _intrinsics(size), a.state, moves=not a.no_moves, report_every=150)
     reader = LatestFrameReader(cap)
     try:
-        serve_pipeline(pipe, reader.frames, pipe.reset(), a.host, a.port, not a.no_debug)
+        frames = reader.frames if a.record is None else recorded(reader.frames, Path(a.record))
+        serve_pipeline(pipe, frames, pipe.reset(), a.host, a.port, not a.no_debug)
     finally:
         reader.close()
         cap.release()

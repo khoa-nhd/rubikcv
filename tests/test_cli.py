@@ -249,3 +249,25 @@ def test_eval_moves_args():
     a = build_parser().parse_args(["eval-moves", "--model", "m.onnx"])
     assert (a.clips, a.mydata, a.cache) == ("data/clips/manifest.json", "data/mydata", "data/eval/moves-cache")
     assert (a.beam, a.move_penalty, a.commit_margin) == (BEAM, MOVE_PENALTY, COMMIT_MARGIN)
+
+
+def test_run_v2_record_flag():
+    assert build_parser().parse_args(["run-v2"]).record is None
+    assert build_parser().parse_args(["run-v2", "--record", "x.mp4"]).record == "x.mp4"
+
+
+def test_recorded_frames_are_saved_with_timestamps(tmp_path):
+    import json
+
+    import cv2
+    import numpy as np
+
+    from rubikcv.cli import recorded
+    frames = [(np.full((48, 64, 3), i * 40, np.uint8), 0.1 * i) for i in range(3)]
+    out = tmp_path / "live.mp4"
+    got = list(recorded(lambda stop: iter(frames), out)(None))
+    assert [ts for _, ts in got] == [0.0, 0.1, 0.2]
+    assert json.loads(out.with_suffix(".json").read_text()) == [0.0, 0.1, 0.2]
+    cap = cv2.VideoCapture(str(out))
+    assert int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) == 3
+    cap.release()
