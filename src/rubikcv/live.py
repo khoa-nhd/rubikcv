@@ -98,7 +98,9 @@ class LearnedPipeline:
                 self._history = (self._history + [m])[-10:]
                 out.append(events.move(m, ts))
         self.last_debug = {"pose": pose, "intr": self.intr, "mode": self.mode, "moves": list(self._history),
-                           "ms": {"perceive": float(perceive_ms), "decode": float(decode_ms)}}
+                           "ms": {"perceive": float(perceive_ms), "decode": float(decode_ms)},
+                           "reading": reading if p is not None and pose is not None and reading is not None
+                           and not np.isnan(reading).all() else None}
         self._tick(float(perceive_ms), decode_ms)
         return out
 

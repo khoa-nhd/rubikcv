@@ -133,6 +133,10 @@ def build_parser() -> argparse.ArgumentParser:
     et.add_argument("manifest", help="manifest-turns-test.json written by `pseudo-label-turns`")
     et.add_argument("--model", required=True, help="perception ONNX file (dense)")
 
+    el = sub.add_parser("eval-live", help="score recorded run-v2 sessions against their known state")
+    el.add_argument("manifest", nargs="?", default="data/clips/live-manifest.json")
+    el.add_argument("--model", required=True, help="perception ONNX file (dense)")
+
     cs = sub.add_parser("clean-solves", help="validate solve videos and clean their notation files")
     cs.add_argument("--src", default="data/mydata/solve", help="folder with <id>.mp4 and <id>.txt")
     cs.add_argument("--out", default="data/mydata/solve-clean", help="folder for cleaned files and report.json")
@@ -645,6 +649,35 @@ def cmd_eval_turns(a) -> None:
         raise SystemExit(str(e))
 
 
+def cmd_eval_live(a) -> None:
+    import json
+
+    from .eval.live import HEADER, evaluate_live
+    from .vision.perceive import Perceiver
+    manifest, model = Path(a.manifest), Path(a.model)
+    if not manifest.is_file():
+        raise SystemExit(f"manifest not found: {manifest}")
+    if not model.is_file():
+        raise SystemExit(f"model not found: {model}")
+    per = Perceiver(model)
+    if not per.dense:
+        raise SystemExit("eval-live needs a dense model (coord/conf outputs)")
+    entries = json.loads(manifest.read_text(encoding="utf-8"))
+    print(HEADER)
+    scores = []
+    for entry in entries:
+        try:
+            scores.append(evaluate_live(entry, per))
+        except FileNotFoundError as e:
+            raise SystemExit(str(e))
+        print(scores[-1].row(), flush=True)
+    if scores:
+        mean = lambda k: float(np.nanmean([getattr(s, k) for s in scores])) if not all(
+            np.isnan(getattr(s, k)) for s in scores) else float("nan")
+        print(f"{'mean':<18} {'':>6} {mean('tracked'):>8.3f} {mean('agree'):>7.3f} {mean('bad_frames'):>6.3f} "
+              f"{'':>6} {'':>9} {mean('fps'):>6.1f}")
+
+
 def cmd_eval_moves(a) -> None:
     from .eval.moves import evaluate_moves
     from .learn.turn_sources import collect_sources, mydata_scramble_sources, mydata_solve_sources
@@ -749,7 +782,7 @@ def main(argv=None) -> None:
      "record": cmd_record, "collect": cmd_collect, "eval": cmd_eval, "scramble": cmd_scramble,
      "label": cmd_label, "eval-perception": cmd_eval_perception, "eval-known": cmd_eval_known, "pseudo-label": cmd_pseudo_label,
      "pseudo-label-turns": cmd_pseudo_label_turns, "eval-turns": cmd_eval_turns, "clean-solves": cmd_clean_solves,
-     "eval-moves": cmd_eval_moves, "solve-report": cmd_solve_report,
+     "eval-moves": cmd_eval_moves, "eval-live": cmd_eval_live, "solve-report": cmd_solve_report,
      "eval-synth": cmd_eval_synth,
      "synth-dataset": cmd_synth_dataset}[a.command](a)
 
