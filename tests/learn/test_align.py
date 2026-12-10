@@ -174,6 +174,31 @@ def test_wrong_colours_still_rejected():
         assert check_segments(probs, states, truth, rotations=rot) == ["accepted", "skip", "rejected"]
 
 
+def test_wrong_move_never_becomes_accepted_labels():
+    """End to end: the video does another single move than R (L included: L re-indexed by a whole-cube
+    turn about x agrees with R on 78 % of facelets). The turn must not be used, and no wrong frame
+    may land in an accepted still segment reached by a used turn."""
+    from rubikcv.cube.model import ALL_MOVES
+    for move in ALL_MOVES:
+        if move == "R":
+            continue
+        for g in (0, 4):
+            probs, states, moved = _cube_video(move, g)
+            path = viterbi(emissions(probs, states, moved), end_min=2)
+            checks = check_segments(probs, states, path)
+            assert checks[1] != "use", (move, g, checks)
+            wrong = np.arange(len(probs)) >= 14
+            accepted = np.isin(path, [s for s, c in enumerate(checks)
+                                      if c == "accepted" and s and checks[s - 1] == "use"])
+            assert not (wrong & accepted).any(), (move, g, checks)
+
+
+def test_rot_matches_decoder():
+    from rubikcv.learn.align import _ROT
+    from rubikcv.moves.decode import _ROT as decode_rot
+    np.testing.assert_array_equal(_ROT, decode_rot)
+
+
 def _old_emissions(probs, states, moved):
     """emissions as it was before rotations (verbatim)."""
     from rubikcv.learn.align import FLOOR, TURN_PENALTY

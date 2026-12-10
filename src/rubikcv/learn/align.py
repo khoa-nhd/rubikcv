@@ -6,7 +6,10 @@ instead of becoming labels.
 
 A reading taken under a wrong whole-cube identity is the true state re-indexed by a whole-cube
 rotation, so by default each still state scores the best of the 24 re-indexings `probs[:, _ROT[g]]`
-of the frame (as `moves.decode.MoveDecoder` does); its turn uses the same re-indexing."""
+of the frame (as `moves.decode.MoveDecoder` does); its turn uses the same re-indexing. Only
+re-indexings that put the state's own centre colours on every readable centre are tried (layer turns
+never move centres): a free choice would let an opposite-face move (L read as R) pass. A frame with
+no readable centre, or none consistent, keeps the identity."""
 from __future__ import annotations
 
 import numpy as np
@@ -25,6 +28,18 @@ MAX_TURN = 20        # readable frames; a longer "turn" is the video doing somet
 # imports this module, so it cannot be imported from there)
 _ROT = np.stack(_WHOLE).astype(np.intp)
 _ID = np.arange(54)[None]
+CENTRES = np.array([4, 13, 22, 31, 40, 49])
+
+
+def _candidates(probs: np.ndarray, states: np.ndarray) -> np.ndarray:
+    """(F, 24, n+1) bool: re-indexing g may be tried for frame f and state k (see module doc)."""
+    readable = ~np.isnan(probs[..., 0])
+    colour = np.nan_to_num(probs).argmax(-1)
+    rc = readable[:, _ROT[:, CENTRES]][..., None, :]                      # (F, 24, 1, 6)
+    seen = colour[:, _ROT[:, CENTRES]][..., None, :]
+    ok = ((seen == states[:, CENTRES]) | ~rc).all(-1) & rc.any(-1)        # (F, 24, n+1)
+    ok[:, 0] |= ~ok.any(1)
+    return ok
 
 
 def emissions(probs: np.ndarray, states: np.ndarray, moved: np.ndarray,
@@ -38,11 +53,14 @@ def emissions(probs: np.ndarray, states: np.ndarray, moved: np.ndarray,
     n = len(states) - 1
     out = np.zeros((len(probs), 2 * n + 1))
     still = np.full((len(probs), n + 1), -np.inf)
-    for rot in _ROT if rotations else _ID:                # running max: one (F, n+1, 54) at a time
+    allowed = _candidates(probs, states) if rotations else None
+    for g, rot in enumerate(_ROT if rotations else _ID):  # running max: one (F, n+1, 54) at a time
         r = np.ascontiguousarray(readable[:, rot])           # same layout (and sums) as before
         per = logp[:, rot[None, :], states] * r[:, None, :]               # (F, n+1, 54)
         sc = per.sum(-1)
         better = sc > still
+        if allowed is not None:
+            better &= allowed[:, g]
         still = np.where(better, sc, still)
         if n:
             kept = (per[:, :n] * ~moved).sum(-1)
@@ -56,7 +74,7 @@ def emissions(probs: np.ndarray, states: np.ndarray, moved: np.ndarray,
 
 def frame_rotations(probs: np.ndarray, states: np.ndarray, path: np.ndarray) -> np.ndarray:
     """(F,) index into the 24 re-indexings that best fits each frame's path state (a turn k uses
-    still state k); -1 for a frame with nothing readable."""
+    still state k), among those `emissions` tries; -1 for a frame with nothing readable."""
     states, path = np.asarray(states), np.asarray(path)
     readable = ~np.isnan(probs[..., 0])
     logp = np.log(np.maximum(np.nan_to_num(probs), FLOOR))
@@ -64,7 +82,8 @@ def frame_rotations(probs: np.ndarray, states: np.ndarray, path: np.ndarray) -> 
     f = np.arange(len(probs))[:, None]
     scores = np.stack([(logp[f, rot[None, :], target] * readable[:, rot]).sum(-1) for rot in _ROT],
                       1)                                                  # (F, 24)
-    out = scores.argmax(1)
+    allowed = _candidates(probs, states)[np.arange(len(probs)), :, path // 2]
+    out = np.where(allowed, scores, -np.inf).argmax(1)
     out[~readable.any(-1)] = -1
     return out
 
