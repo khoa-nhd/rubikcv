@@ -133,6 +133,10 @@ def build_parser() -> argparse.ArgumentParser:
     et.add_argument("manifest", help="manifest-turns-test.json written by `pseudo-label-turns`")
     et.add_argument("--model", required=True, help="perception ONNX file (dense)")
 
+    cs = sub.add_parser("clean-solves", help="validate solve videos and clean their notation files")
+    cs.add_argument("--src", default="data/mydata/solve", help="folder with <id>.mp4 and <id>.txt")
+    cs.add_argument("--out", default="data/mydata/solve-clean", help="folder for cleaned files and report.json")
+
     em = sub.add_parser("eval-moves", help="score the move decoder on videos with known move sequences")
     em.add_argument("--model", required=True, help="perception ONNX file (dense)")
     em.add_argument("--clips", default="data/clips/manifest.json", help="`rubikcv collect` manifest")
@@ -613,6 +617,17 @@ def cmd_pseudo_label_turns(a) -> None:
     print(f"score the turn head with: rubikcv eval-turns {Path(a.out) / 'manifest-turns-test.json'} --model ...")
 
 
+def cmd_clean_solves(a) -> None:
+    from .learn.solve_clean import clean_folder
+    checks = clean_folder(Path(a.src), Path(a.out))
+    for c in checks:
+        extra = c.reason or f"removed {c.removed} variants {c.variants}"
+        print(f"{c.id}: {c.status} | {c.frames} frames {c.size[0]}x{c.size[1]} "
+              f"{c.fps:.1f} fps {c.seconds:.1f}s | {c.tokens} tokens | {extra}")
+    n = {s: sum(c.status == s for c in checks) for s in ("ok", "cleaned", "bad")}
+    print(f"{len(checks)} videos: {n['ok']} ok, {n['cleaned']} cleaned, {n['bad']} bad")
+
+
 def cmd_eval_turns(a) -> None:
     from .eval.turns import evaluate_turns
     from .vision.perceive import Perceiver
@@ -671,7 +686,7 @@ def main(argv=None) -> None:
     {"run": cmd_run, "run-v2": cmd_run_v2, "calibrate": cmd_calibrate, "replay": cmd_replay,
      "record": cmd_record, "collect": cmd_collect, "eval": cmd_eval, "scramble": cmd_scramble,
      "label": cmd_label, "eval-perception": cmd_eval_perception, "eval-known": cmd_eval_known, "pseudo-label": cmd_pseudo_label,
-     "pseudo-label-turns": cmd_pseudo_label_turns, "eval-turns": cmd_eval_turns,
+     "pseudo-label-turns": cmd_pseudo_label_turns, "eval-turns": cmd_eval_turns, "clean-solves": cmd_clean_solves,
      "eval-moves": cmd_eval_moves,
      "eval-synth": cmd_eval_synth,
      "synth-dataset": cmd_synth_dataset}[a.command](a)
