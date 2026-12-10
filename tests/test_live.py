@@ -1,3 +1,4 @@
+import pytest
 import numpy as np
 
 from rubikcv import events
@@ -83,7 +84,7 @@ def test_debug_has_pose_and_intr():
     pose = _pose()
     pl = LearnedPipeline(FakePerceiver(pose), INTR)
     pl.process(FRAME, 0.0)
-    assert pl.last_debug["pose"] is pose and pl.last_debug["intr"] is INTR
+    assert np.allclose(pl.last_debug["pose"].R, pose.R) and pl.last_debug["intr"] is INTR
     assert pl.last_debug["mode"] == "track"
 
 
@@ -175,13 +176,19 @@ def _shown(pl):
     return pl.last_debug["pose"].R
 
 
-def test_single_frame_identity_flip_is_held():
+@pytest.fixture
+def colours_fit_reported_pose(monkeypatch):
+    """The colours read under whatever pose the perceiver reports match the solved cube."""
+    monkeypatch.setattr("rubikcv.live.facelet_probs", lambda *a, **k: reading(SOLVED))
+
+
+def test_single_frame_identity_flip_is_held(colours_fit_reported_pose):
     a = _pose()
     pl = LearnedPipeline(FakePerceiver(a), INTR, moves=False)
     pl.reset()
-    for _ in range(3):
+    for _ in range(5):
         _feed(pl, a)
-    evs = _feed(pl, _flipped(a))                      # the perceiver flipped identity for one frame
+    evs = _feed(pl, _flipped(a))                      # the colours preferred another identity for one frame
     assert np.allclose(_shown(pl), a.R)
     (pe,) = _of(evs, "pose")
     assert np.allclose(np.abs(pe["q"]), np.abs(quat_wxyz(a.R)))
@@ -189,42 +196,32 @@ def test_single_frame_identity_flip_is_held():
     assert np.allclose(_shown(pl), a.R)
 
 
-def test_persistent_identity_change_is_adopted():
-    from rubikcv.live import IDENTITY_SWITCH_FRAMES
+def test_persistent_identity_change_is_adopted(colours_fit_reported_pose):
+    from rubikcv.live import IDENTITY_FRAME_CLIP, IDENTITY_SWITCH_COST
     a = _pose()
     b = _flipped(a)
     pl = LearnedPipeline(FakePerceiver(a), INTR, moves=False)
     pl.reset()
-    _feed(pl, a)
+    for _ in range(5):
+        _feed(pl, a)
     shown = []
-    for _ in range(IDENTITY_SWITCH_FRAMES):
+    for _ in range(6):
         _feed(pl, b)
         shown.append(bool(np.allclose(_shown(pl), b.R)))
-    assert shown == [False] * (IDENTITY_SWITCH_FRAMES - 1) + [True]
+    n = int(np.ceil(IDENTITY_SWITCH_COST / IDENTITY_FRAME_CLIP))
+    assert not shown[0] and shown[n:] == [True] * (6 - n)
 
 
-def test_identity_kept_after_short_loss():
+def test_identity_free_after_lost(colours_fit_reported_pose):
     a = _pose()
     b = _flipped(a)
     pl = LearnedPipeline(FakePerceiver(a), INTR, moves=False)
     pl.reset()
-    _feed(pl, a)
+    for _ in range(5):
+        _feed(pl, a)
     for _ in range(LOST_FRAMES):
         _feed(pl, None)
-    _feed(pl, b)                                      # re-acquired with another identity
-    assert np.allclose(_shown(pl), a.R)
-
-
-def test_identity_free_after_long_loss():
-    from rubikcv.live import IDENTITY_MEMORY_FRAMES
-    a = _pose()
-    b = _flipped(a)
-    pl = LearnedPipeline(FakePerceiver(a), INTR, moves=False)
-    pl.reset()
-    _feed(pl, a)
-    for _ in range(IDENTITY_MEMORY_FRAMES + 1):
-        _feed(pl, None)
-    _feed(pl, b)
+    _feed(pl, b)                                      # the cube may have turned while out of view
     assert np.allclose(_shown(pl), b.R)
 
 
@@ -236,14 +233,13 @@ class _TurningDecoder:
         return []
 
 
-def test_identity_not_switched_while_a_layer_turns():
-    from rubikcv.live import IDENTITY_SWITCH_FRAMES
+def test_identity_not_switched_while_a_layer_turns(colours_fit_reported_pose):
     a = _pose()
     b = _flipped(a)
     pl = LearnedPipeline(FakePerceiver(a), INTR)
     pl.reset()
     _feed(pl, a)
     pl._decoder = _TurningDecoder()
-    for _ in range(IDENTITY_SWITCH_FRAMES + 5):
+    for _ in range(20):
         _feed(pl, b)                                  # colours prefer another identity mid-turn
     assert np.allclose(_shown(pl), a.R)

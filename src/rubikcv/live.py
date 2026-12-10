@@ -18,12 +18,12 @@ from .moves.decode import MoveDecoder
 from .pipeline import quat_wxyz
 from .sim.synth import Pose
 from .vision.camera import Intrinsics
+from .vision.dense_pose import _PERM
 from .vision.perceive import facelet_probs
 
 LOST_FRAMES = 10      # consecutive frames without a dense pose before the track is dropped
-IDENTITY_SWITCH_FRAMES = 10   # consecutive frames the colours must prefer another cube identity before it is shown
-IDENTITY_MEMORY_FRAMES = 60   # after a loss shorter than this, re-acquire next to the last shown identity
-_IDENTITY = int(np.argmax([np.trace(g) for g in CUBE_ROTATIONS]))
+IDENTITY_FRAME_CLIP = 40.0    # most colour evidence (log-likelihood) one frame can give against an identity
+IDENTITY_SWITCH_COST = 100.0  # colour evidence needed to leave the shown identity (about 3 clear frames)
 
 
 class LearnedPipeline:
@@ -43,13 +43,16 @@ class LearnedPipeline:
     def _clear(self) -> None:
         self._prev_pose = self._prev_box = None
         self._misses = 0
-        self._switch = 0
-        self._shown: Pose | None = None
-        self._unseen = 0
+        self._forget()
         self.state = self._start
         self._decoder = MoveDecoder(self._start) if self._moves else None
         self._history: list[str] = []
         self.last_debug = {"pose": None, "intr": self.intr, "mode": self.mode, "moves": []}
+
+    def _forget(self) -> None:
+        self._cands: np.ndarray | None = None     # (24, 3, 3) last frame's equivalent rotations
+        self._belief: np.ndarray | None = None    # (24,) accumulated colour evidence for each
+        self._shown_k = -1
 
     def reset(self) -> list[dict]:
         self.mode = "lost"
@@ -64,25 +67,20 @@ class LearnedPipeline:
         out: list[dict] = []
         decode_ms = 0.0
         if p is not None and p.pose is not None and p.pose_source == "dense":
-            pose = self._steady(p.pose)
-            self._shown, self._unseen = pose, 0
+            colour = facelet_probs(p, p.pose, self._K, None)
+            pose, k = self._steady(p.pose, colour)
             self._prev_pose, self._prev_box, self._misses = pose, box, 0
             out.append(events.pose(quat_wxyz(pose.R), pose.t, True, ts))
             if self.mode != "track":
                 self.mode = "track"
                 out.append(events.status("track", "tracking the cube"))
-            reading = None
-            if self._decoder:
-                t = time.perf_counter()
-                reading = facelet_probs(p, pose, self._K, None)
-                decode_ms += (time.perf_counter() - t) * 1e3
+            reading = colour[_PERM[k]]           # the colours read under the shown identity
         else:
             self._misses += 1
-            self._unseen += 1
             pose, reading = None, None
             if self._misses >= LOST_FRAMES:
                 self._prev_pose = self._prev_box = None
-                self._switch = 0
+                self._forget()
                 if self.mode != "lost":
                     self.mode = "lost"
                     out.append(events.status("lost", "cube lost"))
@@ -104,27 +102,34 @@ class LearnedPipeline:
         self._tick(float(perceive_ms), decode_ms)
         return out
 
-    def _steady(self, colour_pose: Pose) -> Pose:
-        """The cube is symmetric, so the perceiver's identity (which of the 24 equivalent rotations,
-        picked from colours each frame) flickers. Show the equivalent rotation closest to the last
-        shown one (also across a loss shorter than IDENTITY_MEMORY_FRAMES), and adopt the colours'
-        choice only after IDENTITY_SWITCH_FRAMES frames in a row with no layer turning."""
-        if self._shown is None or self._unseen > IDENTITY_MEMORY_FRAMES:
-            self._switch = 0
-            return colour_pose
+    def _steady(self, colour_pose: Pose, colour: np.ndarray) -> tuple[Pose, int]:
+        """The cube is symmetric: the pose is known only up to its 24 rotations, and colours tell
+        them apart. One frame's colours are noisy (blur, hands, a bad pose), so the evidence for
+        each rotation is accumulated over frames, carried along by continuity (each rotation
+        continues the closest one of the last frame), and the shown rotation changes only when
+        another leads by IDENTITY_SWITCH_COST. `colour` is facelet_probs under `colour_pose`;
+        returns the shown pose and its index into colour_pose.R @ CUBE_ROTATIONS."""
         cands = colour_pose.R @ CUBE_ROTATIONS                               # (24, 3, 3)
-        close = int(np.einsum("kij,ij->k", cands, self._shown.R).argmax())
-        if close == _IDENTITY:
-            self._switch = 0
-            return colour_pose
         if self._decoder is not None and self._decoder.turning:
-            self._switch = 0                     # a turning layer makes the colours disagree with the state
+            evidence = np.zeros(len(cands))      # a turning layer makes the colours disagree with the state
         else:
-            self._switch += 1
-        if self._switch >= IDENTITY_SWITCH_FRAMES:
-            self._switch = 0
-            return colour_pose
-        return Pose(R=cands[close], t=np.asarray(colour_pose.t, float).copy())
+            cls = np.array(["URFDLB".index(c) for c in self.state])
+            logp = np.log(np.clip(colour, 1e-6, 1.0))
+            scores = np.nansum(logp[_PERM, cls], axis=1)                     # (24,)
+            evidence = np.clip(scores - scores.max(), -IDENTITY_FRAME_CLIP, 0.0)
+        if self._belief is None:
+            belief, carried_shown = evidence, -1
+        else:
+            prev = np.einsum("kab,jab->kj", cands, self._cands).argmax(1)   # closest last-frame rotation
+            belief = evidence + np.maximum(self._belief[prev], self._belief.max() - IDENTITY_SWITCH_COST)
+            hits = np.flatnonzero(prev == self._shown_k)
+            carried_shown = int(hits[0]) if len(hits) else -1
+        belief = belief - belief.max()
+        k = int(np.argmax(belief))
+        if carried_shown >= 0 and belief[carried_shown] >= belief[k] - 1e-9:
+            k = carried_shown                    # ties keep the shown rotation
+        self._cands, self._belief, self._shown_k = cands, belief, k
+        return Pose(R=cands[k], t=np.asarray(colour_pose.t, float).copy()), k
 
     def _tick(self, perceive: float, decode: float) -> None:
         if not self._report_every:
