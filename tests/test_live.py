@@ -203,7 +203,7 @@ def test_persistent_identity_change_is_adopted():
     assert shown == [False] * (IDENTITY_SWITCH_FRAMES - 1) + [True]
 
 
-def test_identity_free_after_lost():
+def test_identity_kept_after_short_loss():
     a = _pose()
     b = _flipped(a)
     pl = LearnedPipeline(FakePerceiver(a), INTR, moves=False)
@@ -211,5 +211,39 @@ def test_identity_free_after_lost():
     _feed(pl, a)
     for _ in range(LOST_FRAMES):
         _feed(pl, None)
+    _feed(pl, b)                                      # re-acquired with another identity
+    assert np.allclose(_shown(pl), a.R)
+
+
+def test_identity_free_after_long_loss():
+    from rubikcv.live import IDENTITY_MEMORY_FRAMES
+    a = _pose()
+    b = _flipped(a)
+    pl = LearnedPipeline(FakePerceiver(a), INTR, moves=False)
+    pl.reset()
+    _feed(pl, a)
+    for _ in range(IDENTITY_MEMORY_FRAMES + 1):
+        _feed(pl, None)
     _feed(pl, b)
     assert np.allclose(_shown(pl), b.R)
+
+
+class _TurningDecoder:
+    """Stands in for MoveDecoder in the middle of a layer turn."""
+    turning = True
+
+    def step(self, probs):
+        return []
+
+
+def test_identity_not_switched_while_a_layer_turns():
+    from rubikcv.live import IDENTITY_SWITCH_FRAMES
+    a = _pose()
+    b = _flipped(a)
+    pl = LearnedPipeline(FakePerceiver(a), INTR)
+    pl.reset()
+    _feed(pl, a)
+    pl._decoder = _TurningDecoder()
+    for _ in range(IDENTITY_SWITCH_FRAMES + 5):
+        _feed(pl, b)                                  # colours prefer another identity mid-turn
+    assert np.allclose(_shown(pl), a.R)

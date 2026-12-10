@@ -58,6 +58,11 @@ class MoveDecoder:
         """The best hypothesis' cube state (for a turning one, the state its turn starts from)."""
         return "".join(FACES[c] for c in self._states[int(np.argmax(self._score))])
 
+    @property
+    def turning(self) -> bool:
+        """True while the best hypothesis is in the middle of a layer turn."""
+        return bool(self._turn[int(np.argmax(self._score))] >= 0)
+
     def step(self, probs: np.ndarray) -> list[str]:
         """Advance one frame; returns the moves this frame commits."""
         probs = np.asarray(probs, float)
