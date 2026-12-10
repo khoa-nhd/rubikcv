@@ -66,6 +66,22 @@ def split_indices(items, labels, val_frac: float, limit: int = 0, holdout_tail: 
     return idx[n_val:], tail + idx[:n_val]
 
 
+def sample_weights(n_synth: int, real_turn: list[bool], real_share: float, turn_share: float) -> torch.Tensor:
+    """Per-row sampling weights, synthetic rows first then real rows; they sum to 1.
+
+    Synthetic rows share `1 - real_share`; of the real share, `turn_share` goes to real turn rows and the
+    rest to the other real rows. An empty group hands its share to the other; turn_share 0 is uniform."""
+    n_r = len(real_turn)
+    n_t = sum(1 for t in real_turn if t)
+    n_o = n_r - n_t
+    syn = torch.full((n_synth,), (1 - real_share) / n_synth)
+    if turn_share <= 0.0 or n_t == 0 or n_o == 0:
+        return torch.cat([syn, torch.full((n_r,), real_share / n_r)])
+    real = torch.tensor([real_share * turn_share / n_t if t else real_share * (1 - turn_share) / n_o
+                         for t in real_turn])
+    return torch.cat([syn, real])
+
+
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--data", type=Path, required=True)
@@ -89,6 +105,8 @@ def main(argv: list[str] | None = None) -> None:
                     help="pseudo-labelled real crops (`rubikcv pseudo-label`), mixed into every batch")
     ap.add_argument("--real-share", type=float, default=0.5,
                     help="expected share of real crops per batch when --real is given")
+    ap.add_argument("--turn-share", type=float, default=0.0,
+                    help="share of the real part of each batch drawn from real turn crops (angle unknown)")
     a = ap.parse_args(argv)
 
     dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -104,12 +122,15 @@ def main(argv: list[str] | None = None) -> None:
             raise ValueError(f"no pseudo-labelled crops under {a.real}")
         if not 0.0 < a.real_share < 1.0:
             raise ValueError("--real-share must be between 0 and 1")
+        if not 0.0 <= a.turn_share < 1.0:
+            raise ValueError("--turn-share must be in [0, 1)")
         n_s, n_r = len(train_ds), len(real)
-        w = torch.cat([torch.full((n_s,), (1 - a.real_share) / n_s), torch.full((n_r,), a.real_share / n_r)])
+        real_turn = [r.get("angle_known", True) is False for r in real.labels]
+        w = sample_weights(n_s, real_turn, a.real_share, a.turn_share)
         n = a.max_steps * a.batch if a.max_steps else n_s + n_r
         sampler = WeightedRandomSampler(w.double(), num_samples=n, replacement=True)
         tl = DataLoader(ConcatDataset([train_ds, real]), batch_size=a.batch, sampler=sampler, drop_last=True, **kw)
-        print(f"mixing {n_r} real crops at share {a.real_share:g} with {n_s} synthetic", flush=True)
+        print(f"mixing {n_r} real crops (turn rows {sum(real_turn)}) at share {a.real_share:g} with {n_s} synthetic", flush=True)
     else:
         tl = DataLoader(train_ds, batch_size=a.batch, shuffle=True, drop_last=True, **kw)
     if len(tl) == 0:
