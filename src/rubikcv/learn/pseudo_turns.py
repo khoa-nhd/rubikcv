@@ -69,6 +69,21 @@ class Alignment:
     checks: list[str]
 
 
+def labelled_segments(path: np.ndarray, checks: list[str]) -> list[tuple[int, int, int]]:
+    """Segments that may become labels (training crops and held-out test segments): used turns,
+    and accepted still states whose turn in and turn out are both used (or absent). Viterbi can
+    absorb the frames of a wrong move into the accepted state before it; such a state always sits
+    beside a turn that was not used."""
+    n = len(checks) // 2
+
+    def still_ok(k: int) -> bool:
+        return (checks[2 * k] == "accepted" and (k == 0 or checks[2 * k - 1] == "use")
+                and (k == n or checks[2 * k + 1] == "use"))
+
+    return [(s, a, b) for s, a, b in segments(path)
+            if (checks[s] == "use" if s % 2 else still_ok(s // 2))]
+
+
 def align_source(src: TurnSource, probs: np.ndarray, rotations: bool = True) -> Alignment | None:
     """Align the readings of one source to its states and judge every segment; None when the
     video has too few frames for the move list."""
@@ -117,7 +132,7 @@ def write_turn_pseudo(sources: list[TurnSource], perceiver, out_dir, jitter: int
             counts["cut_sources"] += "cut" in checks
             print(f"{src.name}: {len(meta)} frames, {used}/{n} turns usable"
                   f"{', cut' if 'cut' in checks else ''}", flush=True)
-            wanted = [(s, a, b) for s, a, b in segments(path) if checks[s] in ("accepted", "use")]
+            wanted = labelled_segments(path, checks)
             if src.test:
                 held.append({"name": src.name, "video": Path(src.video).resolve().as_posix(),
                              "t0": src.t0, "t1": src.t1,

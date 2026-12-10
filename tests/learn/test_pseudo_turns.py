@@ -149,3 +149,32 @@ def test_align_source_counts(renders):
 def test_align_source_too_short():
     src = TurnSource("v.mp4", 0.0, None, START, ["R", "U", "F"], False, False, "short")
     assert pseudo_turns.align_source(src, np.full((2, 54, 6), np.nan)) is None
+
+
+def test_labelled_segments_skip_stills_beside_a_skipped_turn():
+    """Viterbi absorbs wrong-state frames into an accepted S0 when the move is wrong: no still
+    frame of a state whose turn in or out is not used may be labelled."""
+    from rubikcv.cube.model import ALL_MOVES
+    from rubikcv.learn.align import check_segments, emissions, viterbi
+    from tests.learn.test_align import _cube_video
+    for move in [m for m in ALL_MOVES if m != "R"]:
+        for g in (0, 4):
+            probs, states, moved = _cube_video(move, g)
+            path = viterbi(emissions(probs, states, moved), end_min=2)
+            checks = check_segments(probs, states, path)
+            assert checks[1] != "use"
+            assert not [s for s, _, _ in pseudo_turns.labelled_segments(path, checks) if s % 2 == 0], \
+                (move, g, checks)
+    for g in (0, 4):
+        probs, states, moved = _cube_video("R", g)
+        path = viterbi(emissions(probs, states, moved), end_min=2)
+        checks = check_segments(probs, states, path)
+        assert [s for s, _, _ in pseudo_turns.labelled_segments(path, checks)] == [0, 1, 2]
+
+
+def test_labelled_segments_rule():
+    path = np.repeat(np.arange(7), 3)            # S0 T0 S1 T1 S2 T2 S3
+    checks = ["accepted", "use", "accepted", "skip", "accepted", "use", "accepted"]
+    assert [s for s, _, _ in pseudo_turns.labelled_segments(path, checks)] == [0, 1, 5, 6]
+    checks = ["neutral", "use", "accepted", "use", "rejected", "skip", "cut"]
+    assert [s for s, _, _ in pseudo_turns.labelled_segments(path, checks)] == [1, 2, 3]
