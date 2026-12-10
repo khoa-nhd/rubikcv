@@ -155,3 +155,61 @@ def test_debug_has_timing():
     assert set(ms) == {"perceive", "decode"}
     assert all(isinstance(v, float) and v >= 0 for v in ms.values())
     assert LearnedPipeline(FakePerceiver(None), INTR).process(FRAME, 0.0) is not None
+
+
+
+def _flipped(pose):
+    from rubikcv.cube.symmetry import CUBE_ROTATIONS
+    from rubikcv.sim.synth import Pose
+    g = next(g for g in CUBE_ROTATIONS if not np.allclose(g, np.eye(3)))
+    return Pose(R=pose.R @ g, t=pose.t.copy())
+
+
+def _feed(pl, pose):
+    """One frame on which the perceiver reports `pose` (None = no cube)."""
+    pl.perceiver.pose = pose
+    return pl.process(FRAME, 0.0)
+
+
+def _shown(pl):
+    return pl.last_debug["pose"].R
+
+
+def test_single_frame_identity_flip_is_held():
+    a = _pose()
+    pl = LearnedPipeline(FakePerceiver(a), INTR, moves=False)
+    pl.reset()
+    for _ in range(3):
+        _feed(pl, a)
+    evs = _feed(pl, _flipped(a))                      # the perceiver flipped identity for one frame
+    assert np.allclose(_shown(pl), a.R)
+    (pe,) = _of(evs, "pose")
+    assert np.allclose(np.abs(pe["q"]), np.abs(quat_wxyz(a.R)))
+    _feed(pl, a)
+    assert np.allclose(_shown(pl), a.R)
+
+
+def test_persistent_identity_change_is_adopted():
+    from rubikcv.live import IDENTITY_SWITCH_FRAMES
+    a = _pose()
+    b = _flipped(a)
+    pl = LearnedPipeline(FakePerceiver(a), INTR, moves=False)
+    pl.reset()
+    _feed(pl, a)
+    shown = []
+    for _ in range(IDENTITY_SWITCH_FRAMES):
+        _feed(pl, b)
+        shown.append(bool(np.allclose(_shown(pl), b.R)))
+    assert shown == [False] * (IDENTITY_SWITCH_FRAMES - 1) + [True]
+
+
+def test_identity_free_after_lost():
+    a = _pose()
+    b = _flipped(a)
+    pl = LearnedPipeline(FakePerceiver(a), INTR, moves=False)
+    pl.reset()
+    _feed(pl, a)
+    for _ in range(LOST_FRAMES):
+        _feed(pl, None)
+    _feed(pl, b)
+    assert np.allclose(_shown(pl), b.R)

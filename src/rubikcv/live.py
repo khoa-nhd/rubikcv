@@ -12,13 +12,17 @@ import numpy as np
 
 from . import events
 from .cube.model import SOLVED, apply_moves
+from .cube.symmetry import CUBE_ROTATIONS
 from .eval.known_state import acquire
 from .moves.decode import MoveDecoder
 from .pipeline import quat_wxyz
+from .sim.synth import Pose
 from .vision.camera import Intrinsics
 from .vision.perceive import facelet_probs
 
 LOST_FRAMES = 10      # consecutive frames without a dense pose before the track is dropped
+IDENTITY_SWITCH_FRAMES = 10   # consecutive frames the colours must prefer another cube identity before it is shown
+_IDENTITY = int(np.argmax([np.trace(g) for g in CUBE_ROTATIONS]))
 
 
 class LearnedPipeline:
@@ -38,6 +42,7 @@ class LearnedPipeline:
     def _clear(self) -> None:
         self._prev_pose = self._prev_box = None
         self._misses = 0
+        self._switch = 0
         self.state = self._start
         self._decoder = MoveDecoder(self._start) if self._moves else None
         self._history: list[str] = []
@@ -56,22 +61,23 @@ class LearnedPipeline:
         out: list[dict] = []
         decode_ms = 0.0
         if p is not None and p.pose is not None and p.pose_source == "dense":
-            self._prev_pose, self._prev_box, self._misses = p.pose, box, 0
-            out.append(events.pose(quat_wxyz(p.pose.R), p.pose.t, True, ts))
+            pose = self._steady(p.pose)
+            self._prev_pose, self._prev_box, self._misses = pose, box, 0
+            out.append(events.pose(quat_wxyz(pose.R), pose.t, True, ts))
             if self.mode != "track":
                 self.mode = "track"
                 out.append(events.status("track", "tracking the cube"))
-            pose = p.pose
             reading = None
             if self._decoder:
                 t = time.perf_counter()
-                reading = facelet_probs(p, p.pose, self._K, None)
+                reading = facelet_probs(p, pose, self._K, None)
                 decode_ms += (time.perf_counter() - t) * 1e3
         else:
             self._misses += 1
             pose, reading = None, None
             if self._misses >= LOST_FRAMES:
                 self._prev_pose = self._prev_box = None
+                self._switch = 0
                 if self.mode != "lost":
                     self.mode = "lost"
                     out.append(events.status("lost", "cube lost"))
@@ -92,6 +98,24 @@ class LearnedPipeline:
                            "ms": {"perceive": float(perceive_ms), "decode": float(decode_ms)}}
         self._tick(float(perceive_ms), decode_ms)
         return out
+
+    def _steady(self, colour_pose: Pose) -> Pose:
+        """The cube is symmetric, so the perceiver's identity (which of the 24 equivalent rotations,
+        picked from colours each frame) flickers. Show the equivalent rotation closest to the last
+        shown one, and adopt the colours' choice only after IDENTITY_SWITCH_FRAMES frames in a row."""
+        if self._prev_pose is None:
+            self._switch = 0
+            return colour_pose
+        cands = colour_pose.R @ CUBE_ROTATIONS                               # (24, 3, 3)
+        close = int(np.einsum("kij,ij->k", cands, self._prev_pose.R).argmax())
+        if close == _IDENTITY:
+            self._switch = 0
+            return colour_pose
+        self._switch += 1
+        if self._switch >= IDENTITY_SWITCH_FRAMES:
+            self._switch = 0
+            return colour_pose
+        return Pose(R=cands[close], t=np.asarray(colour_pose.t, float).copy())
 
     def _tick(self, perceive: float, decode: float) -> None:
         if not self._report_every:
