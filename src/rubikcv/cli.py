@@ -667,7 +667,7 @@ def cmd_eval_live(a) -> None:
     scores = []
     for entry in entries:
         try:
-            scores.append(evaluate_live(entry, per))
+            scores.append(evaluate_live(entry, per, manifest.parent))
         except FileNotFoundError as e:
             raise SystemExit(str(e))
         print(scores[-1].row(), flush=True)

@@ -69,10 +69,18 @@ def _timestamps(video: Path, n_frames: int, fps: float) -> list[float]:
     return [i / fps for i in range(n_frames)]
 
 
-def evaluate_live(entry: dict, perceiver) -> LiveScore:
+def _resolve(video: Path, root: Path | None) -> Path:
+    """A relative path is looked up beside the manifest first, then from the working directory."""
+    if root is not None and not video.is_absolute() and (Path(root) / video).exists():
+        return Path(root) / video
+    return video
+
+
+def evaluate_live(entry: dict, perceiver, root: Path | None = None) -> LiveScore:
+    """Score one manifest entry; `root` is the manifest's folder (relative video paths)."""
     from ..cli import _intrinsics
     from ..live import LearnedPipeline
-    video = Path(entry["video"])
+    video = _resolve(Path(entry["video"]), root)
     cap = cv2.VideoCapture(str(video))
     if not cap.isOpened():
         raise FileNotFoundError(f"cannot open video {video}")

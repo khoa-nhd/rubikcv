@@ -47,3 +47,14 @@ def test_eval_live_move_edit(tmp_path, monkeypatch):
     _script(monkeypatch, R_FRAMES)
     s = evaluate_live(_entry(_video(tmp_path / "a.mp4", len(R_FRAMES)), "R"), FakePerceiver(_pose()))
     assert s.moves == ["R"] and s.expected == ["R"] and s.move_edit == 0
+
+
+def test_eval_live_resolves_video_beside_the_manifest_then_cwd(tmp_path, monkeypatch):
+    _script(monkeypatch, [reading(SOLVED)] * 24)
+    (tmp_path / "m").mkdir()
+    _video(tmp_path / "m" / "a.mp4", 12)
+    monkeypatch.chdir(tmp_path)
+    s = evaluate_live(_entry("a.mp4"), FakePerceiver(_pose()), root=tmp_path / "m")   # beside manifest
+    assert s.frames == 12
+    s = evaluate_live(_entry("m/a.mp4"), FakePerceiver(_pose()), root=tmp_path / "m")  # repo-relative
+    assert s.frames == 12
