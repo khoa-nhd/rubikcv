@@ -204,6 +204,8 @@ def clean_folder(src: Path, out: Path) -> list[SolveCheck]:
                 kept = [t for k, t in enumerate(tokens) if k not in set(c.removed)]
                 text = f"scramble\n{' '.join(scramble)}\nnotation\n{' '.join(kept)}\n"
             (out / f"{i}.txt").write_text(text, encoding="utf-8")
+        else:
+            (out / f"{i}.txt").unlink(missing_ok=True)      # a stale copy would still be used
         checks.append(c)
     (out / "report.json").write_text(json.dumps([asdict(c) for c in checks], indent=1),
                                      encoding="utf-8")

@@ -50,6 +50,19 @@ def test_bad_files_reported_not_fatal(tmp_path):
     assert len(json.loads((out / "report.json").read_text(encoding="utf-8"))) == 3
 
 
+def test_bad_file_removes_stale_clean_copy(tmp_path):
+    """turn_sources prefers the solve-clean copy: one left from an earlier run must not outlive a
+    file that is now bad."""
+    src, out = tmp_path / "s", tmp_path / "o"
+    src.mkdir()
+    out.mkdir()
+    _notes(src / "a.txt", "R U", "F")                         # not solvable by deletions
+    _video(src / "a.mp4", 40)
+    _notes(out / "a.txt", "R U", "U' R'")                     # stale copy from an earlier run
+    checks = clean_folder(src, out)
+    assert checks[0].status == "bad" and not (out / "a.txt").exists()
+
+
 def test_video_facts(tmp_path):
     _notes(tmp_path / "g.txt", "R U", "U' R'")
     _video(tmp_path / "g.mp4", 10)
