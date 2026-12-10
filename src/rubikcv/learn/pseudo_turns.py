@@ -7,6 +7,7 @@ aligned, and listed with their segments in `manifest-turns-test.json` for `eval-
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 from pathlib import Path
 
 import cv2
@@ -53,6 +54,40 @@ def _crops(p, pose, K, state: str, skip, n_extra: int, rng):
     return out
 
 
+@dataclass
+class Alignment:
+    name: str
+    test: bool
+    frames: int
+    tracked: float                 # share of frames with any readable facelet
+    turns_used: int
+    turns_total: int
+    still_accepted: int
+    still_total: int
+    cut_at: int | None             # token index of the first cut
+    path: np.ndarray
+    checks: list[str]
+
+
+def align_source(src: TurnSource, probs: np.ndarray, rotations: bool = True) -> Alignment | None:
+    """Align the readings of one source to its states and judge every segment; None when the
+    video has too few frames for the move list."""
+    states, moved, _, idx = sequence(src)
+    n = len(moved)
+    try:
+        path = viterbi(emissions(probs, states, moved, rotations),
+                       2 * (n - 1) if src.partial_end and n else 2 * n)
+    except ValueError:
+        return None
+    checks = check_segments(probs, states, path, rotations)
+    cut = next((s for s, c in enumerate(checks) if c == "cut"), None)
+    cut_at = None if cut is None else (idx[cut // 2] if cut // 2 < len(idx) else len(src.tokens))
+    tracked = float((~np.isnan(probs[..., 0])).any(-1).mean()) if len(probs) else 0.0
+    return Alignment(src.name, bool(src.test), len(probs), tracked,
+                     sum(c == "use" for c in checks[1::2]), n,
+                     sum(c == "accepted" for c in checks[0::2]), n + 1, cut_at, path, checks)
+
+
 def write_turn_pseudo(sources: list[TurnSource], perceiver, out_dir, jitter: int = 1, turn_jitter: int = 3,
                       seed: int = 0, shard: str = "shard0000", still_every: int = 3) -> dict:
     """Writes OUT/<shard>/{img,seg} + labels.jsonl and OUT/manifest-turns-test.json -> counts."""
@@ -72,14 +107,12 @@ def write_turn_pseudo(sources: list[TurnSource], perceiver, out_dir, jitter: int
             counts["steps_total"] += n
             probs, meta = read_frames(src, perceiver)
             counts["frames"] += len(meta)
-            try:
-                path = viterbi(emissions(probs, states, moved), 2 * (n - 1) if src.partial_end and n else 2 * n)
-            except ValueError as e:
+            al = align_source(src, probs)
+            if al is None:
                 counts["cut_sources"] += 1
-                print(f"{src.name}: skipped ({e})", flush=True)
+                print(f"{src.name}: skipped (too few frames for {n} turns)", flush=True)
                 continue
-            checks = check_segments(probs, states, path)
-            used = sum(c == "use" for c in checks[1::2])
+            path, checks, used = al.path, al.checks, al.turns_used
             counts["steps_used"] += used
             counts["cut_sources"] += "cut" in checks
             print(f"{src.name}: {len(meta)} frames, {used}/{n} turns usable"

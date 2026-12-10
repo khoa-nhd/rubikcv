@@ -135,3 +135,17 @@ def test_crops_use_state_identity():
                    crop_to_frame=np.array([[1 / k, 0, x0], [0, 1 / k, y0], [0, 0, 1.0]]),
                    block=15, block_prob=1.0, angle=0.0, ms=0.0, pose_source="dense")
     assert len(pseudo_turns._crops(p, wrong, K, SOLVED, None, 0, np.random.default_rng(0))) == 1
+
+
+def test_align_source_counts(renders):
+    src = TurnSource("v.mp4", 0.0, None, START, ["R"], False, True, "one")
+    probs, _ = _fake_readings(renders, src)
+    al = pseudo_turns.align_source(src, probs)
+    assert al.name == "one" and al.test and al.frames == 2 * STILL + TURN and al.tracked > 0.9
+    assert al.turns_used == al.turns_total == 1 and al.still_accepted == 2 and al.still_total == 2
+    assert al.cut_at is None and len(al.path) == al.frames and len(al.checks) == 3
+
+
+def test_align_source_too_short():
+    src = TurnSource("v.mp4", 0.0, None, START, ["R", "U", "F"], False, False, "short")
+    assert pseudo_turns.align_source(src, np.full((2, 54, 6), np.nan)) is None

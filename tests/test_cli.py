@@ -251,6 +251,12 @@ def test_eval_moves_args():
     assert (a.beam, a.move_penalty, a.commit_margin) == (BEAM, MOVE_PENALTY, COMMIT_MARGIN)
 
 
+def test_solve_report_args():
+    a = build_parser().parse_args(["solve-report", "--model", "m.onnx"])
+    assert (a.mydata, a.cache, a.json, a.rotations) == ("data/mydata", "data/eval/moves-cache", None, True)
+    assert build_parser().parse_args(["solve-report", "--model", "m", "--no-rotations"]).rotations is False
+
+
 def test_run_v2_record_flag():
     assert build_parser().parse_args(["run-v2"]).record is None
     assert build_parser().parse_args(["run-v2", "--record", "x.mp4"]).record == "x.mp4"

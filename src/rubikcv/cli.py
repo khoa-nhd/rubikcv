@@ -146,6 +146,14 @@ def build_parser() -> argparse.ArgumentParser:
     em.add_argument("--move-penalty", type=float, default=MOVE_PENALTY)
     em.add_argument("--commit-margin", type=float, default=COMMIT_MARGIN)
 
+    sr = sub.add_parser("solve-report", help="label yield of every solve and scramble video")
+    sr.add_argument("--model", required=True, help="perception ONNX file (dense)")
+    sr.add_argument("--mydata", default="data/mydata", help="folder with manifest.json and solve/")
+    sr.add_argument("--cache", default="data/eval/moves-cache", help="folder for cached per-frame readings")
+    sr.add_argument("--json", default=None, help="also write the rows as JSON")
+    sr.add_argument("--no-rotations", dest="rotations", action="store_false",
+                    help="judge frames without undoing whole-cube rotations")
+
     es = sub.add_parser("eval-synth", help="pose metrics of the perception model on synthetic crops")
     es.add_argument("data", help="synthetic dataset root (shardNNNN/ with R, t, K labels)")
     es.add_argument("--model", required=True, help="perception ONNX file")
@@ -664,6 +672,60 @@ def cmd_eval_moves(a) -> None:
                          commit_margin=a.commit_margin))
 
 
+def cmd_solve_report(a) -> None:
+    import dataclasses
+    import json
+
+    from .eval.moves import read_probs
+    from .learn.pseudo_turns import align_source
+    from .learn.turn_sources import mydata_scramble_sources, mydata_solve_sources
+    from .vision.perceive import Perceiver
+    mydata = Path(a.mydata)
+    sources = []
+    if (mydata / "manifest.json").exists():
+        sources += mydata_scramble_sources(mydata / "manifest.json")
+    if (mydata / "solve").is_dir():
+        sources += mydata_solve_sources(mydata / "solve")
+    if not sources:
+        raise SystemExit(f"no solve or scramble videos under {mydata}")
+    model = Path(a.model)
+    if not model.exists():
+        raise SystemExit(f"model not found: {model}")
+    per = Perceiver(model)
+    if not per.dense:
+        raise SystemExit("solve-report needs a dense model (coord/conf outputs)")
+    cache = Path(a.cache)
+    cache.mkdir(parents=True, exist_ok=True)
+    tag = f"{model.name} {model.stat().st_size}"
+    print(f"{'video':<24} {'split':<5} {'tracked':>7} {'turns':>9} {'stills':>9}  cut  note", flush=True)
+    rows, tot = [], {"used": 0, "total": 0, "acc": 0, "still": 0}
+    for src in sources:
+        al = align_source(src, read_probs(src, per, cache, tag), a.rotations)
+        if al is None:
+            print(f"{src.name:<24} {'test' if src.test else 'train':<5}  too few frames for {len(src.tokens)} moves",
+                  flush=True)
+            rows.append({"name": src.name, "test": bool(src.test), "aligned": False})
+            continue
+        bad = (al.turns_total and al.turns_used / al.turns_total < 0.3) or \
+              (al.cut_at is not None and al.cut_at < 0.5 * len(src.tokens))
+        print(f"{al.name:<24} {'test' if al.test else 'train':<5} {al.tracked:>6.0%} "
+              f"{al.turns_used:>4}/{al.turns_total:<4} {al.still_accepted:>4}/{al.still_total:<4} "
+              f"{'-' if al.cut_at is None else al.cut_at:>4}  {'CHECK NOTATION' if bad else ''}", flush=True)
+        d = dataclasses.asdict(al)
+        d.pop("path")
+        d["aligned"], d["check_notation"] = True, bool(bad)
+        rows.append(d)
+        for k, v in (("used", al.turns_used), ("total", al.turns_total),
+                     ("acc", al.still_accepted), ("still", al.still_total)):
+            tot[k] += v
+    print(f"TOTAL {len(rows)} videos: turns used {tot['used']}/{tot['total']}, "
+          f"stills accepted {tot['acc']}/{tot['still']}")
+    if a.json:
+        out = Path(a.json)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps({"rows": rows, "totals": tot}, indent=1), encoding="utf-8")
+
+
 def cmd_eval_synth(a) -> None:
     from .eval.synth_pose import evaluate_synth
     from .vision.perceive import Perceiver
@@ -687,7 +749,7 @@ def main(argv=None) -> None:
      "record": cmd_record, "collect": cmd_collect, "eval": cmd_eval, "scramble": cmd_scramble,
      "label": cmd_label, "eval-perception": cmd_eval_perception, "eval-known": cmd_eval_known, "pseudo-label": cmd_pseudo_label,
      "pseudo-label-turns": cmd_pseudo_label_turns, "eval-turns": cmd_eval_turns, "clean-solves": cmd_clean_solves,
-     "eval-moves": cmd_eval_moves,
+     "eval-moves": cmd_eval_moves, "solve-report": cmd_solve_report,
      "eval-synth": cmd_eval_synth,
      "synth-dataset": cmd_synth_dataset}[a.command](a)
 
