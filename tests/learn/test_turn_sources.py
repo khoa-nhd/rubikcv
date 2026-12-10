@@ -1,3 +1,4 @@
+import hashlib
 import json
 
 import cv2
@@ -5,8 +6,9 @@ import numpy as np
 
 from rubikcv.cube.model import SOLVED, apply_moves
 from rubikcv.cube.notation import apply_tokens
-from rubikcv.learn.turn_sources import (TurnSource, collect_sources, mydata_scramble_sources,
-                                        mydata_solve_sources, read_frames, sequence)
+from rubikcv.learn.turn_sources import (TurnSource, collect_sources, held_out_ids,
+                                        mydata_scramble_sources, mydata_solve_sources, read_frames,
+                                        sequence)
 
 
 def test_collect_sources_span_and_holdout(tmp_path):
@@ -45,6 +47,59 @@ def test_solve_source_uses_repair_and_prefers_the_clean_file(tmp_path):
     (tmp_path / "solve-clean").mkdir()
     (tmp_path / "solve-clean" / "aa.txt").write_text("scramble\nU\nnotation\ny U'\n")
     assert mydata_solve_sources(solve)[0].tokens == ["y", "U'"]
+
+
+def _solve_pairs(folder, stems):
+    folder.mkdir(exist_ok=True)
+    for st in stems:
+        (folder / f"{st}.mp4").write_bytes(b"")
+        (folder / f"{st}.txt").write_text("scramble\nU\nnotation\nU'\n")
+
+
+def _hash_test(name, every=4):
+    return int(hashlib.sha1(name.encode()).hexdigest()[:8], 16) % every == every - 1
+
+
+def test_adding_a_video_keeps_old_split(tmp_path):
+    solve = tmp_path / "solve"
+    _solve_pairs(solve, [f"v{i}" for i in range(8)])
+    first = {s.name for s in mydata_solve_sources(solve) if s.test}
+    _solve_pairs(solve, ["000000000000"])
+    again = mydata_solve_sources(solve)
+    assert {s.name for s in again if s.test} - {"solve-000000000000"} == first
+    assert first <= {s.name for s in again if s.test}
+    split = json.loads((tmp_path / "split.json").read_text())
+    assert len(split["test"]) + len(split["train"]) == 9
+
+
+def test_seed_matches_index_rule(tmp_path):
+    solve = tmp_path / "solve"
+    stems = [f"v{i}" for i in range(8)]
+    _solve_pairs(solve, stems)
+    got = {s.name for s in mydata_solve_sources(solve) if s.test}
+    assert got == {f"solve-{stems[i]}" for i in range(8) if i % 4 == 3}
+
+
+def test_new_name_uses_hash(tmp_path):
+    split = tmp_path / "split.json"
+    split.write_text(json.dumps({"test": ["old-t"], "train": ["old-r"]}))
+    names = [f"n{i}" for i in range(20)] + ["old-t", "old-r"]
+    got = held_out_ids(names, split)
+    assert got == {n for n in names[:20] if _hash_test(n)} | {"old-t"}
+    assert set(json.loads(split.read_text())["test"]) == got
+
+
+def test_scramble_then_solve_share_one_split(tmp_path):
+    (tmp_path / "manifest.json").write_text(json.dumps(
+        [{"clip": f"c{i}.mp4", "moves": "R U", "from_solved": True} for i in range(4)]))
+    _solve_pairs(tmp_path / "solve", [f"v{i}" for i in range(4)])
+    sc = mydata_scramble_sources(tmp_path / "manifest.json")
+    assert [s.test for s in sc] == [False, False, False, True]
+    sv = mydata_solve_sources(tmp_path / "solve")
+    split = json.loads((tmp_path / "split.json").read_text())
+    assert len(split["test"]) + len(split["train"]) == 8
+    assert {s.name for s in sv if s.test} == {s.name for s in sv if _hash_test(s.name)}
+    assert mydata_scramble_sources(tmp_path / "manifest.json")[3].test
 
 
 def _source(video, tokens, start=SOLVED):

@@ -1,6 +1,7 @@
 """Videos with a known move sequence, and the colour readings of their frames."""
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import dataclass
 from pathlib import Path
@@ -32,6 +33,36 @@ def _held_out(i: int, test_every: int) -> bool:
     return test_every > 1 and i % test_every == test_every - 1
 
 
+def held_out_ids(names: list[str], split_path: Path, test_every: int = 4) -> set[str]:
+    """The held-out names, frozen in `split_path` (JSON {"test": [...], "train": [...]}) so adding
+    videos never moves an old one across the split.
+
+    Names already in the file keep their side. If the file does not exist, it is seeded from the
+    index rule over `names` (sorted-position i is held out when i % test_every == test_every - 1).
+    Names missing from an existing file go by a hash of the name (sha1 % test_every ==
+    test_every - 1). So the first scramble/solve call creates the file and a later call for the
+    other kind adds its own names to it by the hash rule. The file is written back sorted."""
+    if test_every <= 1:
+        return set()
+    split_path = Path(split_path)
+    names = list(names)
+    if split_path.exists():
+        data = json.loads(split_path.read_text(encoding="utf-8"))
+        test, train = set(data.get("test", [])), set(data.get("train", []))
+        for n in names:
+            if n in test or n in train:
+                continue
+            h = int(hashlib.sha1(n.encode()).hexdigest()[:8], 16)
+            (test if h % test_every == test_every - 1 else train).add(n)
+    else:
+        test = {n for i, n in enumerate(names) if _held_out(i, test_every)}
+        train = set(names) - test
+    split_path.parent.mkdir(parents=True, exist_ok=True)
+    split_path.write_text(json.dumps({"test": sorted(test), "train": sorted(train)}, indent=1),
+                          encoding="utf-8")
+    return test
+
+
 def collect_sources(manifest: Path, test_every: int = 4) -> list[TurnSource]:
     """The scramble phase (up to `scrambled_at`) of `rubikcv collect` clips that start solved."""
     manifest = Path(manifest)
@@ -45,18 +76,28 @@ def collect_sources(manifest: Path, test_every: int = 4) -> list[TurnSource]:
     return out
 
 
-def mydata_scramble_sources(manifest: Path, test_every: int = 4) -> list[TurnSource]:
+def mydata_scramble_sources(manifest: Path, test_every: int = 4,
+                            split_path: Path | None = None) -> list[TurnSource]:
+    """Scramble clips; held-out side frozen in `split_path` (default `<manifest dir>/split.json`,
+    shared with the solves, see `held_out_ids`)."""
     manifest = Path(manifest)
     out = []
-    for i, e in enumerate(json.loads(manifest.read_text(encoding="utf-8"))):
+    for e in json.loads(manifest.read_text(encoding="utf-8")):
         if not (e.get("from_solved") and e.get("moves")):
             continue
         video = manifest.parent / "scramble" / e["clip"]
         if not video.exists():
             video = manifest.parent / e["clip"]
         out.append(TurnSource(video, 0.0, None, SOLVED, parse_tokens(e["moves"]), False,
-                              _held_out(i, test_every), f"scramble-{Path(e['clip']).stem}"))
-    return out
+                              False, f"scramble-{Path(e['clip']).stem}"))
+    return _freeze(out, split_path or manifest.parent / "split.json", test_every)
+
+
+def _freeze(sources: list[TurnSource], split_path: Path, test_every: int) -> list[TurnSource]:
+    test = held_out_ids([s.name for s in sources], split_path, test_every)
+    for s in sources:
+        s.test = s.name in test
+    return sources
 
 
 def _read_solve(path: Path) -> tuple[list[str], list[str]]:
@@ -65,12 +106,15 @@ def _read_solve(path: Path) -> tuple[list[str], list[str]]:
     return parse_tokens(lines[1]), parse_tokens(lines[3])
 
 
-def mydata_solve_sources(folder: Path, test_every: int = 4) -> list[TurnSource]:
+def mydata_solve_sources(folder: Path, test_every: int = 4,
+                         split_path: Path | None = None) -> list[TurnSource]:
     """Solves: notation from `../solve-clean/` when there is one, else the raw file, repaired if
-    possible (else kept raw: the video check cuts it where it diverges)."""
+    possible (else kept raw: the video check cuts it where it diverges). Held-out side frozen in
+    `split_path` (default `<folder parent>/split.json`, shared with the scrambles, see
+    `held_out_ids`)."""
     folder = Path(folder)
     out = []
-    for i, video in enumerate(sorted(folder.glob("*.mp4"))):
+    for video in sorted(folder.glob("*.mp4")):
         raw = video.with_suffix(".txt")
         if not raw.exists():
             continue
@@ -81,8 +125,8 @@ def mydata_solve_sources(folder: Path, test_every: int = 4) -> list[TurnSource]:
         if fixed is not None:
             tokens = fixed[0]
         out.append(TurnSource(video, 0.0, None, start, tokens, is_solved(apply_tokens(start, tokens)),
-                              _held_out(i, test_every), f"solve-{video.stem}", partial_end=True))
-    return out
+                              False, f"solve-{video.stem}", partial_end=True))
+    return _freeze(out, split_path or folder.parent / "split.json", test_every)
 
 
 def sequence(src: TurnSource) -> tuple[np.ndarray, np.ndarray, list[tuple[int, float]], list[int]]:
