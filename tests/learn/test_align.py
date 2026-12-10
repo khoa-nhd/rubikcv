@@ -144,3 +144,58 @@ def test_too_short_a_video_is_refused():
     import pytest
     with pytest.raises(ValueError):
         viterbi(emissions(probs, states, moved), end_min=6)
+
+
+def _cube_video(after: str, g: int):
+    """SOLVED x 10, R turning x 4, `after` x 10; every frame re-indexed by _ROT[g]."""
+    from rubikcv.cube.geometry import FACES
+    from rubikcv.cube.model import SOLVED, apply_moves, sequence_perm
+    from rubikcv.moves.decode import _ROT
+    from tests.moves.helpers import reading, turning
+    end = apply_moves(SOLVED, "R")
+    states = np.array([[FACES.index(c) for c in s] for s in (SOLVED, end)])
+    moved = (sequence_perm(["R"]) != np.arange(54))[None]
+    probs = np.stack([reading(SOLVED)] * 10 + [turning(SOLVED, "R")] * 4
+                     + [reading(apply_moves(SOLVED, after))] * 10)
+    return probs[:, _ROT[g]], states, moved
+
+
+def test_rotated_frame_accepted():
+    probs, states, moved = _cube_video("R", 4)
+    path = viterbi(emissions(probs, states, moved), end_min=2)
+    assert check_segments(probs, states, path) == ["accepted", "use", "accepted"]
+
+
+def test_wrong_colours_still_rejected():
+    """Judged on the true segmentation: viterbi keeps U-state frames in S0 (closer than S1)."""
+    truth = np.repeat([0, 1, 2], [10, 4, 10])
+    for rot, g in ((True, 4), (True, 0), (False, 0)):
+        probs, states, moved = _cube_video("U", g)
+        assert check_segments(probs, states, truth, rotations=rot) == ["accepted", "skip", "rejected"]
+
+
+def _old_emissions(probs, states, moved):
+    """emissions as it was before rotations (verbatim)."""
+    from rubikcv.learn.align import FLOOR, TURN_PENALTY
+    states, moved = np.asarray(states), np.asarray(moved, bool)
+    readable = ~np.isnan(probs[..., 0])
+    logp = np.log(np.maximum(np.nan_to_num(probs), FLOOR))
+    n = len(states) - 1
+    per = logp[:, np.arange(54)[None, :], states] * readable[:, None, :]
+    out = np.zeros((len(probs), 2 * n + 1))
+    out[:, 0::2] = per.sum(-1)
+    if n:
+        kept = (per[:, :n] * ~moved).sum(-1)
+        turning = (readable[:, None, :] & moved[None]).sum(-1)
+        out[:, 1::2] = kept + turning * np.log(1 / 6) + TURN_PENALTY
+    out[~readable.any(-1)] = 0.0
+    return out
+
+
+def test_rotations_off_unchanged():
+    states, moved = _states(2)
+    probs, truth = _video(states, moved)
+    probs[17:21] = np.nan
+    probs[30:34, :20] = np.nan
+    np.testing.assert_array_equal(emissions(probs, states, moved, rotations=False),
+                                  _old_emissions(probs, states, moved))

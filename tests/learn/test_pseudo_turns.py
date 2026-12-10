@@ -111,3 +111,27 @@ def test_turn_crop_leaves_contradicting_facelets_unlabelled(renders, monkeypatch
     right = 2 + "URFDLB".index(state[i])
     assert (lab == wrong).sum() <= (honest == wrong).sum()
     assert (lab == right).sum() < (honest == right).sum()
+
+
+def test_crops_use_state_identity():
+    """A pose off by a whole-cube rotation still yields crops: the identity is chosen from the state."""
+    pytest.importorskip("moderngl")
+    from rubikcv.cube.symmetry import CUBE_ROTATIONS
+    from rubikcv.sim.gl import GLRenderer, Scene
+    from rubikcv.vision.perceive import Pose
+    K = default_K(640, 480)
+    x0, y0, x1, y1 = box_from_pose(POSE, K)
+    k = 256 / (x1 - x0)
+    r = GLRenderer((640, 480))
+    try:
+        fr = r.render(SOLVED, POSE, K, None, Scene(logo=False))
+    finally:
+        r.release()
+    seg = cv2.warpAffine(fr.seg, np.array([[k, 0, -k * x0], [0, k, -k * y0]]), (256, 256),
+                         flags=cv2.INTER_NEAREST)
+    prob = np.eye(8, dtype=np.float32)[seg.reshape(64, 4, 64, 4)[:, 0, :, 0]].transpose(2, 0, 1)
+    wrong = Pose(R=POSE.R @ CUBE_ROTATIONS[12], t=np.array(POSE.t, float))
+    p = Perception(corners=np.full((8, 2), np.nan), pose=wrong, seg_prob=prob,
+                   crop_to_frame=np.array([[1 / k, 0, x0], [0, 1 / k, y0], [0, 0, 1.0]]),
+                   block=15, block_prob=1.0, angle=0.0, ms=0.0, pose_source="dense")
+    assert len(pseudo_turns._crops(p, wrong, K, SOLVED, None, 0, np.random.default_rng(0))) == 1

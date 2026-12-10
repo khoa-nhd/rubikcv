@@ -2,10 +2,16 @@
 
 HMM states S0, T0, S1, ..., Sn (still state k, turn k), left to right: each frame stays or advances
 by one. Then every still segment is checked against the video, so a wrong move list is cut off
-instead of becoming labels."""
+instead of becoming labels.
+
+A reading taken under a wrong whole-cube identity is the true state re-indexed by a whole-cube
+rotation, so by default each still state scores the best of the 24 re-indexings `probs[:, _ROT[g]]`
+of the frame (as `moves.decode.MoveDecoder` does); its turn uses the same re-indexing."""
 from __future__ import annotations
 
 import numpy as np
+
+from ..cube.notation import _WHOLE
 
 TURN_PENALTY = -1.0
 FLOOR = 1e-3
@@ -15,22 +21,51 @@ AGREE_CHANGED = 0.5  # ... and of the facelets the last move changed (catches a 
 MIN_CHANGED = 3      # changed facelets that must be readable on both sides of a used turn
 MAX_TURN = 20        # readable frames; a longer "turn" is the video doing something else
 
+# (24, 54) whole-cube re-indexings, identity first; the same array as moves.decode._ROT (which
+# imports this module, so it cannot be imported from there)
+_ROT = np.stack(_WHOLE).astype(np.intp)
+_ID = np.arange(54)[None]
 
-def emissions(probs: np.ndarray, states: np.ndarray, moved: np.ndarray) -> np.ndarray:
+
+def emissions(probs: np.ndarray, states: np.ndarray, moved: np.ndarray,
+              rotations: bool = True) -> np.ndarray:
     """probs (F, 54, 6) with NaN rows, states (n+1, 54) colour indices, moved (n, 54) bool
-    -> (F, 2n+1) log scores. A frame with nothing readable scores 0 everywhere."""
+    -> (F, 2n+1) log scores. A frame with nothing readable scores 0 everywhere. With `rotations`,
+    still state k scores the best re-indexing of the frame and turn k uses that same re-indexing."""
     states, moved = np.asarray(states), np.asarray(moved, bool)
     readable = ~np.isnan(probs[..., 0])                                   # (F, 54)
     logp = np.log(np.maximum(np.nan_to_num(probs), FLOOR))                # (F, 54, 6)
     n = len(states) - 1
-    per = logp[:, np.arange(54)[None, :], states] * readable[:, None, :]  # (F, n+1, 54)
     out = np.zeros((len(probs), 2 * n + 1))
-    out[:, 0::2] = per.sum(-1)
-    if n:
-        kept = (per[:, :n] * ~moved).sum(-1)
-        turning = (readable[:, None, :] & moved[None]).sum(-1)
-        out[:, 1::2] = kept + turning * np.log(1 / 6) + TURN_PENALTY
+    still = np.full((len(probs), n + 1), -np.inf)
+    for rot in _ROT if rotations else _ID:                # running max: one (F, n+1, 54) at a time
+        r = np.ascontiguousarray(readable[:, rot])           # same layout (and sums) as before
+        per = logp[:, rot[None, :], states] * r[:, None, :]               # (F, n+1, 54)
+        sc = per.sum(-1)
+        better = sc > still
+        still = np.where(better, sc, still)
+        if n:
+            kept = (per[:, :n] * ~moved).sum(-1)
+            turning = (r[:, None, :] & moved[None]).sum(-1)
+            out[:, 1::2] = np.where(better[:, :n], kept + turning * np.log(1 / 6) + TURN_PENALTY,
+                                    out[:, 1::2])
+    out[:, 0::2] = still
     out[~readable.any(-1)] = 0.0
+    return out
+
+
+def frame_rotations(probs: np.ndarray, states: np.ndarray, path: np.ndarray) -> np.ndarray:
+    """(F,) index into the 24 re-indexings that best fits each frame's path state (a turn k uses
+    still state k); -1 for a frame with nothing readable."""
+    states, path = np.asarray(states), np.asarray(path)
+    readable = ~np.isnan(probs[..., 0])
+    logp = np.log(np.maximum(np.nan_to_num(probs), FLOOR))
+    target = states[path // 2]                                            # (F, 54)
+    f = np.arange(len(probs))[:, None]
+    scores = np.stack([(logp[f, rot[None, :], target] * readable[:, rot]).sum(-1) for rot in _ROT],
+                      1)                                                  # (F, 24)
+    out = scores.argmax(1)
+    out[~readable.any(-1)] = -1
     return out
 
 
@@ -61,17 +96,23 @@ def segments(path: np.ndarray) -> list[tuple[int, int, int]]:
     return [(int(path[a]), int(a), int(b)) for a, b in zip(edges[:-1], edges[1:])]
 
 
-def check_segments(probs: np.ndarray, states: np.ndarray, path: np.ndarray) -> list[str]:
+def check_segments(probs: np.ndarray, states: np.ndarray, path: np.ndarray,
+                   rotations: bool = True) -> list[str]:
     """Per HMM state: still "accepted" | "neutral" | "rejected", turn "use" | "skip", and "cut"
     from the first of two rejected still segments on (neutral ones in between do not count:
     short pauses must not hide that the move list has gone wrong).
 
     A turn is used only if the video shows the state it arrives at (accepted), the state it leaves
-    is not rejected, it is not overlong, and enough of the facelets it changes were readable."""
+    is not rejected, it is not overlong, and enough of the facelets it changes were readable.
+    With `rotations`, each frame is judged after re-indexing by `frame_rotations`."""
     states, path = np.asarray(states), np.asarray(path)
     n = len(states) - 1
     readable = ~np.isnan(probs[..., 0])
     colour = np.nan_to_num(probs).argmax(-1)
+    if rotations:
+        idx = _ROT[np.maximum(frame_rotations(probs, states, path), 0)]  # -1: unreadable anyway
+        readable = np.take_along_axis(readable, idx, 1)
+        colour = np.take_along_axis(colour, idx, 1)
     still = ["neutral"] * (n + 1)
     for k in range(n + 1):
         at = path == 2 * k

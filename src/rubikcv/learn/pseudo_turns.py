@@ -15,7 +15,7 @@ import numpy as np
 from ..cube.blocks import NO_TURN
 from ..cube.geometry import FACES
 from ..eval.known_state import _frames
-from ..vision.dense_pose import box_from_pose
+from ..vision.dense_pose import box_from_pose, choose_identity
 from ..vision.perceive import facelet_probs
 from .align import check_segments, emissions, segments, viterbi
 from .pseudo import _crop, _jitter, refine_to_state, seg_label
@@ -30,6 +30,7 @@ def _crops(p, pose, K, state: str, skip, n_extra: int, rng):
     """(box, seg label) pairs of one frame; empty when the pose does not fit the known colours."""
     truth = np.array([FACES.index(c) for c in state])
     keep = None if skip is None else ~skip
+    pose = choose_identity(p, pose, K, None, state)       # the identity that fits the known state
     pose = refine_to_state(p, pose, K, truth, only=keep)
     pr = facelet_probs(p, pose, K, None)
     k = ~np.isnan(pr[:, 0])
