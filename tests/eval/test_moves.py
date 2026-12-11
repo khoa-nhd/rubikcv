@@ -111,3 +111,29 @@ def test_read_records_roundtrip(monkeypatch, tmp_path):
         assert np.array_equal(getattr(a, k), getattr(b, k), equal_nan=True)
     assert a.block.shape == (3, 16) and a.R.shape == (3, 3, 3) and a.t.shape == (3, 3)
     assert not a.dense.any()
+
+
+def test_read_records_dense_frames_roundtrip(monkeypatch, tmp_path):
+    from types import SimpleNamespace as NS
+    bp = np.arange(16, dtype=float) / 120.0
+    cR = np.diag([1.0, -1.0, -1.0])
+    R1, t1 = np.eye(3), np.array([0.1, 0.2, 0.3])
+    R2, t2 = np.diag([-1.0, 1.0, -1.0]), np.array([[1.0], [2.0], [3.0]])
+    p1 = NS(block_probs=bp, coord_R=cR)
+    p2 = NS(block_probs=bp[::-1].copy(), coord_R=None)       # dense frame without a coord_R
+    meta = [(0, p1, NS(R=R1, t=t1), None, None), (1, p2, NS(R=R2, t=t2), None, None),
+            (2, None, None, None, None)]
+    probs = np.full((3, 54, 6), 1 / 6)
+    probs[2] = np.nan
+    monkeypatch.setattr(em, "read_frames", lambda src, per: (probs, meta))
+    a = em.read_records(_src(), None, tmp_path, "t")
+    b = em.read_records(_src(), None, tmp_path, "t")          # from the npz
+    for r in (a, b):
+        assert r.dense.tolist() == [True, True, False]
+        assert np.array_equal(r.block[0], bp) and np.array_equal(r.block[1], bp[::-1])
+        assert np.array_equal(r.R[0], R1) and np.array_equal(r.R[1], R2)
+        assert np.array_equal(r.t[0], t1) and np.array_equal(r.t[1], t2.ravel())
+        assert np.array_equal(r.coord_R[0], cR)
+        assert np.isnan(r.coord_R[1]).all()
+        for arr in (r.block, r.R, r.coord_R, r.t):
+            assert np.isnan(arr[2]).all()
