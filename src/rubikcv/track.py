@@ -16,10 +16,12 @@ from .cube.model import ALL_MOVES, apply_moves
 from .cube.symmetry import CUBE_ROTATIONS
 from .moves.decode import MoveDecoder
 from .moves.monitor import StateMonitor
+from .pose_filter import PoseFilter
 from .sim.synth import Pose
 from .vision.dense_pose import _PERM
 
 IDENTITY_FRAME_CLIP = 40.0    # most colour evidence (log-likelihood) one frame can give against an identity
+IDENTITY_SWITCH_MIN_CENTRES = 2   # readable centres that must agree with a new identity before it is shown
 IDENTITY_SWITCH_COST = 100.0  # colour evidence needed to leave the shown identity (about 3 clear frames)
 START_STILL_FRAMES = 30       # still frames with a reading before the margin test may fire
 START_EARLY_FRAMES = 4        # ... and before the agreement test may: a start far from the cube
@@ -32,6 +34,7 @@ RESYNC_MARGIN = 40.0          # nats a candidate within 2 undos + 2 moves must l
 RESYNC_FRAMES = 15            # consecutive still frames the same candidate must lead; PLACEHOLDER, tuned in Task 9 Step 5
 MIN_DIFF_SEEN = 3             # decayed readable-frame count needed on every facelet where candidate and state
                               # differ; PLACEHOLDER, tuned in Task 9 Step 5
+CENTRES = np.array([4, 13, 22, 31, 40, 49])
 MISMATCH_MESSAGE = "cube does not match the start state: make it match, or restart with --state"
 
 
@@ -86,6 +89,7 @@ class Tracker:
         self.mismatch = False           # the cube does not match the start state (start check)
         self.shown: Pose | None = None
         self.reading: np.ndarray | None = None
+        self._pose_filter = PoseFilter()
         self.lost()
 
     def lost(self) -> None:
@@ -95,6 +99,7 @@ class Tracker:
         self.shown_k = -1
         self.shown = None
         self.reading = None
+        self._pose_filter.reset()
 
     @property
     def turning(self) -> bool:
@@ -103,6 +108,9 @@ class Tracker:
     def step(self, fr: FrameIn, ts: float) -> list[dict]:
         if fr.probs is not None and fr.R is not None:
             pose, k = self._steady(Pose(R=np.asarray(fr.R, float), t=np.asarray(fr.t, float)), fr.probs)
+            if self.cfg.pose_filter:
+                R, t = self._pose_filter.update(pose.R, pose.t, ts)
+                pose = Pose(R=R, t=t)
             self.shown = pose
             self.reading = fr.probs[_PERM[k]]    # the colours read under the shown identity
         else:
@@ -220,5 +228,16 @@ class Tracker:
         k = int(np.argmax(belief))
         if carried_shown >= 0 and belief[carried_shown] >= belief[k] - 1e-9:
             k = carried_shown                    # ties keep the shown rotation
+        elif carried_shown >= 0 and self.cfg.pose_filter and not self._centres_agree(colour, k):
+            k = carried_shown                    # too few readable centres back the new identity yet
         self._cands, self._belief, self.shown_k = cands, belief, k
         return Pose(R=cands[k], t=np.asarray(colour_pose.t, float).copy()), k
+
+    @staticmethod
+    def _centres_agree(colour: np.ndarray, k: int) -> bool:
+        """Do at least IDENTITY_SWITCH_MIN_CENTRES readable centres read their own colour under
+        identity `k`? Centre i has colour index i (URFDLB)."""
+        rows = colour[_PERM[k]][CENTRES]
+        readable = ~np.isnan(rows).any(axis=1)
+        agree = readable & (np.argmax(np.nan_to_num(rows, nan=-1.0), axis=1) == np.arange(6))
+        return int(agree.sum()) >= IDENTITY_SWITCH_MIN_CENTRES

@@ -5,6 +5,7 @@ Duck-types the v1 `Pipeline` (`process`, `reset`, `start_scan`, `state`, `mode`,
 """
 from __future__ import annotations
 
+import dataclasses
 import sys
 import time
 
@@ -28,10 +29,14 @@ _GREY = np.array([0.114, 0.587, 0.299])      # BGR -> grey
 
 class LearnedPipeline:
     def __init__(self, perceiver, intr: Intrinsics, state: str = SOLVED, moves: bool = True,
-                 report_every: int = 0):
+                 report_every: int = 0, cfg: TrackerConfig | None = None):
         self.perceiver, self.intr = perceiver, intr
         self._start = state
-        self.tracker = Tracker(state, TrackerConfig(moves=moves))
+        if cfg is None:
+            cfg = TrackerConfig(moves=moves)
+        elif not moves:
+            cfg = dataclasses.replace(cfg, moves=False)
+        self.tracker = Tracker(state, cfg)
         self._report_every = report_every
         self._perceive_ms: list[float] = []
         self._decode_ms: list[float] = []

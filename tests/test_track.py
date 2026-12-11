@@ -235,3 +235,64 @@ def test_no_resync_on_whole_cube_rotation():
         p = reading(scramble) if i < 20 else rotated(reading(scramble), 5)
         evs += tr.step(fin(p), 0.0)
     assert evs == [] and tr.state == scramble
+
+
+def _guard_frames(k_new, readable):
+    """The solved reading seen under identity `k_new`, with the centre facelets of that identity
+    unreadable (NaN) except the first `readable` of them."""
+    from rubikcv.vision.dense_pose import _PERM
+    p = rotated(reading(SOLVED), 3).copy()
+    for c in [4, 13, 22, 31, 40, 49][readable:]:
+        p[_PERM[k_new][c]] = np.nan
+    return p
+
+
+def _identity_switches(readable, pose_filter=True):
+    from rubikcv.track import TrackerConfig
+    free = Tracker(SOLVED)
+    tr = Tracker(SOLVED, TrackerConfig(pose_filter=pose_filter))
+    for t_ in (free, tr):
+        for _ in range(8):
+            t_.step(fin(reading(SOLVED)), 0.0)
+    k0 = tr.shown_k
+    for _ in range(3):
+        free.step(fin(rotated(reading(SOLVED), 3)), 0.0)
+    k_new = free.shown_k
+    assert k_new != k0
+    for _ in range(5):
+        tr.step(fin(_guard_frames(k_new, readable)), 0.0)
+    return tr.shown_k != k0
+
+
+def test_identity_switch_needs_two_centres():
+    assert not _identity_switches(0)
+    assert not _identity_switches(1)
+    assert _identity_switches(2)
+    assert _identity_switches(0, pose_filter=False)      # the guard is part of the pose filter
+
+
+def test_lost_resets_pose_filter():
+    from rubikcv.track import TrackerConfig
+    tr = Tracker(SOLVED, TrackerConfig(pose_filter=True))
+    R = np.eye(3)
+    for i in range(5):
+        tr.step(FrameIn(reading(SOLVED), R, np.array([0.0, 0.0, 0.5])), i / 30)
+    tr.lost()
+    tr.step(FrameIn(reading(SOLVED), R, np.array([0.1, 0.0, 0.7])), 1.0)
+    assert np.allclose(tr.shown.t, [0.1, 0.0, 0.7])
+
+
+def test_pose_filter_off_leaves_shown_raw():
+    tr = Tracker(SOLVED)
+    for i in range(3):
+        tr.step(FrameIn(reading(SOLVED), np.eye(3), np.array([0.0, 0.0, 0.5 + 0.1 * i])), i / 30)
+    assert np.allclose(tr.shown.t, [0.0, 0.0, 0.7])
+
+
+def test_pose_filter_smooths_shown_translation():
+    from rubikcv.track import TrackerConfig
+    tr = Tracker(SOLVED, TrackerConfig(pose_filter=True))
+    for i in range(6):
+        tr.step(FrameIn(reading(SOLVED), np.eye(3), np.array([0.0, 0.0, 0.5])), i / 30)
+    tr.step(FrameIn(reading(SOLVED), np.eye(3), np.array([0.0, 0.0, 0.55])), 6 / 30)
+    assert 0.5 < tr.shown.t[2] < 0.55

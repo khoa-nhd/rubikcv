@@ -86,7 +86,7 @@ def _resolve(video: Path, root: Path | None) -> Path:
     return video
 
 
-def evaluate_live(entry: dict, perceiver, root: Path | None = None) -> LiveScore:
+def evaluate_live(entry: dict, perceiver, root: Path | None = None, cfg=None) -> LiveScore:
     """Score one manifest entry; `root` is the manifest's folder (relative video paths)."""
     from ..cli import _intrinsics
     from ..live import LearnedPipeline
@@ -98,7 +98,7 @@ def evaluate_live(entry: dict, perceiver, root: Path | None = None) -> LiveScore
     n_total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
     size = (int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)))
     state = entry["state"]
-    pl = LearnedPipeline(perceiver, _intrinsics(size), state)
+    pl = LearnedPipeline(perceiver, _intrinsics(size), state, cfg=cfg)
     pl.reset()
     stamps = _timestamps(video, n_total, fps)
     start = int(entry.get("start_frame", 0))

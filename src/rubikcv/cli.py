@@ -46,6 +46,7 @@ def build_parser() -> argparse.ArgumentParser:
     run2.add_argument("--model", default="models/v5/perception-m1.onnx")
     run2.add_argument("--state", default=SOLVED, help="54 facelets the cube starts in")
     run2.add_argument("--no-moves", action="store_true", help="track the pose only, do not decode layer turns")
+    run2.add_argument("--pose-filter", action="store_true", help="steady shown pose (filter + identity guard)")
     run2.add_argument("--record", default=None, help="save the processed frames to this .mp4 (+ .json timestamps)")
     server_args(run2)
 
@@ -136,6 +137,7 @@ def build_parser() -> argparse.ArgumentParser:
     el = sub.add_parser("eval-live", help="score recorded run-v2 sessions against their known state")
     el.add_argument("manifest", nargs="?", default="data/clips/live-manifest.json")
     el.add_argument("--model", required=True, help="perception ONNX file (dense)")
+    el.add_argument("--pose-filter", action="store_true", help="steady shown pose (filter + identity guard)")
 
     cs = sub.add_parser("clean-solves", help="validate solve videos and clean their notation files")
     cs.add_argument("--src", default="data/mydata/solve", help="folder with <id>.mp4 and <id>.txt")
@@ -364,6 +366,7 @@ def recorded(make_frames: Callable[[threading.Event], Iterator], path: Path) -> 
 def cmd_run_v2(a) -> None:
     from .cube.validate import validate_facelets
     from .live import LearnedPipeline
+    from .track import TrackerConfig
     from .vision.perceive import Perceiver
     if not Path(a.model).is_file():
         raise SystemExit(f"model not found: {a.model}")
@@ -379,7 +382,8 @@ def cmd_run_v2(a) -> None:
         cap.release()
         raise SystemExit(f"cannot read camera {a.camera}")
     size = (frame.shape[1], frame.shape[0])
-    pipe = LearnedPipeline(per, _intrinsics(size), a.state, moves=not a.no_moves, report_every=150)
+    pipe = LearnedPipeline(per, _intrinsics(size), a.state, moves=not a.no_moves, report_every=150,
+                           cfg=TrackerConfig(pose_filter=a.pose_filter))
     reader = LatestFrameReader(cap)
     try:
         frames = reader.frames if a.record is None else recorded(reader.frames, Path(a.record))
@@ -673,6 +677,7 @@ def cmd_eval_live(a) -> None:
     import json
 
     from .eval.live import HEADER, evaluate_live
+    from .track import TrackerConfig
     from .vision.perceive import Perceiver
     manifest, model = Path(a.manifest), Path(a.model)
     if not manifest.is_file():
@@ -687,7 +692,7 @@ def cmd_eval_live(a) -> None:
     scores = []
     for entry in entries:
         try:
-            scores.append(evaluate_live(entry, per, manifest.parent))
+            scores.append(evaluate_live(entry, per, manifest.parent, TrackerConfig(pose_filter=a.pose_filter)))
         except FileNotFoundError as e:
             raise SystemExit(str(e))
         print(scores[-1].row(), flush=True)
