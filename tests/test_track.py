@@ -136,3 +136,102 @@ def test_start_check_ignores_frames_without_a_pose():
     for _ in range(40):
         ev += tr.step(fin(reading(scramble)), 0.0)
     assert ev == [] and not tr.mismatch and tr.state == scramble
+
+
+def _resync_cfg():
+    from rubikcv.track import TrackerConfig
+    return TrackerConfig(resync=True)
+
+
+class _Blind:
+    """A decoder that missed the move: never commits (a real one would fix a static 1-move error itself)."""
+    turning = False
+    last_doubtful: list = []
+
+    def step(self, reading):
+        return []
+
+
+def _plant(tr, wrong):
+    tr.force_state(wrong)
+    tr._decoder = _Blind()
+
+
+def _resyncs(evs):
+    return [e for e in evs if e["type"] == "state" and e["reason"] == "resync"]
+
+
+def test_resync_recovers_planted_wrong_state():
+    from rubikcv.track import RESYNC_FRAMES
+    true = apply_moves(SOLVED, "R U R' U' F D2 L B'")
+    tr = Tracker(true, _resync_cfg())
+    _plant(tr, apply_moves(true, "U"))
+    hits = []
+    for i in range(RESYNC_FRAMES + 2):
+        if _resyncs(tr.step(fin(reading(true)), 0.0)):
+            hits.append(i)
+    assert len(hits) == 1 and tr.state == true
+    assert tr._n_moves >= 1                      # counts as started: the start check stays quiet
+
+
+def test_resync_replaces_undone_moves_in_history():
+    true = apply_moves(SOLVED, "R U")
+    tr = Tracker(true, _resync_cfg())
+    _plant(tr, apply_moves(true, "F"))
+    tr.history = ["R", "U", "F"]
+    for _ in range(25):
+        tr.step(fin(reading(true)), 0.0)
+    assert tr.state == true and tr.history == ["R", "U"]
+
+
+def test_no_resync_on_correct_noisy_state():
+    scramble = apply_moves(SOLVED, "R U R' U' F D2 L B'")
+    rng = np.random.default_rng(2)
+    tr = Tracker(scramble, _resync_cfg())
+    for _ in range(600):
+        p = reading(scramble, 0.6) * rng.uniform(0.6, 1.4, (54, 6))
+        assert _resyncs(tr.step(fin(p / p.sum(1, keepdims=True)), 0.0)) == []
+    assert tr.state == scramble
+
+
+def test_no_resync_mid_turn():
+    from rubikcv.track import RESYNC_FRAMES
+    true = apply_moves(SOLVED, "R U R' U' F D2 L B'")
+    tr = Tracker(true, _resync_cfg())
+    _plant(tr, apply_moves(true, "U"))
+    for _ in range(RESYNC_FRAMES - 2):           # the margin builds up ...
+        tr.step(fin(reading(true)), 0.0)
+    assert tr._lead_n > 0
+    n, still = tr._lead_n, tr._still
+    tr._decoder.turning = True                   # ... and the best hypothesis turns
+    assert tr.turning
+    evs = []
+    for _ in range(40):
+        evs += tr.step(fin(reading(true)), 0.0)
+    assert _resyncs(evs) == [] and tr._lead_n == n and tr._still == still
+    tr._decoder.turning = False
+    evs = []
+    for _ in range(4):
+        evs += tr.step(fin(reading(true)), 0.0)
+    assert len(_resyncs(evs)) == 1               # fires once still frames follow
+
+
+def test_no_resync_on_nan_frames():
+    true = apply_moves(SOLVED, "R U R' U' F D2 L B'")
+    tr = Tracker(true, _resync_cfg())
+    _plant(tr, apply_moves(true, "U"))
+    evs = []
+    for _ in range(60):
+        evs += tr.step(FrameIn(None, None, None), 0.0)
+        evs += tr.step(fin(np.full((54, 6), np.nan)), 0.0)
+    assert evs == [] and tr.state == apply_moves(true, "U") and tr._lead_n == 0
+
+
+def test_no_resync_on_whole_cube_rotation():
+    scramble = apply_moves(SOLVED, "R U R' U' F D2 L B'")
+    tr = Tracker(scramble, _resync_cfg())
+    evs = []
+    for i in range(120):
+        p = reading(scramble) if i < 20 else rotated(reading(scramble), 5)
+        evs += tr.step(fin(p), 0.0)
+    assert evs == [] and tr.state == scramble

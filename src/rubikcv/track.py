@@ -7,10 +7,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+import sys
+
 import numpy as np
 
 from . import events
-from .cube.model import apply_moves
+from .cube.model import ALL_MOVES, apply_moves
 from .cube.symmetry import CUBE_ROTATIONS
 from .moves.decode import MoveDecoder
 from .moves.monitor import StateMonitor
@@ -25,6 +27,11 @@ START_EARLY_FRAMES = 4        # ... and before the agreement test may: a start f
 START_AGREEMENT = 0.6         # least share of confident facelets that agree with the start state
 START_MARGIN = 40.0           # nats a candidate within 2 moves may lead the start state by; PLACEHOLDER,
                               # tuned in Task 8 Step 5 (1.5 x the largest lead seen on correct starts)
+RESYNC_MARGIN = 40.0          # nats a candidate within 2 undos + 2 moves must lead the shown state by;
+                              # PLACEHOLDER, tuned in Task 9 Step 5
+RESYNC_FRAMES = 15            # consecutive still frames the same candidate must lead; PLACEHOLDER, tuned in Task 9 Step 5
+MIN_DIFF_SEEN = 3             # decayed readable-frame count needed on every facelet where candidate and state
+                              # differ; PLACEHOLDER, tuned in Task 9 Step 5
 MISMATCH_MESSAGE = "cube does not match the start state: make it match, or restart with --state"
 
 
@@ -74,6 +81,8 @@ class Tracker:
         self._monitor = StateMonitor(self._start) if c.start_check or c.resync or c.calibration else None
         self._n_moves = 0               # moves committed since the start
         self._still = 0                 # still frames with a reading since the start
+        self._lead: str | None = None   # resync: the candidate leading the state
+        self._lead_n = 0                # ... for this many consecutive still frames
         self.mismatch = False           # the cube does not match the start state (start check)
         self.shown: Pose | None = None
         self.reading: np.ndarray | None = None
@@ -105,6 +114,8 @@ class Tracker:
             self._still += 1
             if self.cfg.start_check and self._n_moves == 0 and self._still >= START_EARLY_FRAMES:
                 out += self._start_check()
+            if self.cfg.resync and not self.mismatch:
+                out += self._resync(ts)
         if self._decoder is not None and not self.mismatch:
             reading = self.reading if self.reading is not None else np.full((54, 6), np.nan)
             new = self._decoder.step(reading)
@@ -116,6 +127,55 @@ class Tracker:
                     mon.moved(m)
                 out.append(events.move(m, ts, doubtful))
         return out
+
+    def _resync(self, ts: float) -> list[dict]:
+        """Called on still frames with a reading (the monitor has just observed it); frames that are
+        turning or have no reading never reach here, so they neither advance nor reset the lead
+        counter. A candidate within two undos + two moves of the state that leads it by RESYNC_MARGIN
+        for RESYNC_FRAMES consecutive such frames, with MIN_DIFF_SEEN readable frames on every facelet
+        where it differs, replaces the state."""
+        mon = self._monitor
+        cands = mon.candidates(self.history)
+        sc = mon.scores(cands)
+        i = int(np.argmax(sc))
+        lead = cands[i]
+        if lead == self.state or sc[i] - sc[cands.index(self.state)] < RESYNC_MARGIN:
+            self._lead, self._lead_n = None, 0
+            return []
+        self._lead_n = self._lead_n + 1 if lead == self._lead else 1
+        self._lead = lead
+        if self._lead_n < RESYNC_FRAMES:
+            return []
+        diff = np.array([a != b for a, b in zip(lead, self.state)])
+        if (mon.seen[diff] < MIN_DIFF_SEEN).any():
+            return []
+        margin = float(sc[i] - sc[cands.index(self.state)])
+        undone, applied = self._path(lead)
+        self.state = lead
+        self._decoder = self._new_decoder(lead)
+        mon.reset(lead)
+        self.history = (self.history[:len(self.history) - len(undone)] + applied)[-10:]
+        self._n_moves += max(1, len(applied))      # moves and resyncs both count as started
+        self._lead, self._lead_n = None, 0
+        print(f"resync: {' '.join(undone) or '-'} -> {' '.join(applied) or '-'} margin {margin:.0f}",
+              file=sys.stderr)
+        return [events.state(lead, "resync")]
+
+    def _path(self, target: str) -> tuple[list[str], list[str]]:
+        """(undone history moves, face moves applied after them) reaching `target`, fewest first."""
+        inv = lambda m: m[:-1] if m.endswith("'") else m if m.endswith("2") else m + "'"
+        best = None
+        for k in range(min(2, len(self.history)), -1, -1):   # ties go to undoing
+            undone = self.history[len(self.history) - k:]
+            base = self.state
+            for m in reversed(undone):
+                base = apply_moves(base, [inv(m)])
+            seqs = [[]] + [[a] for a in ALL_MOVES] + [[a, b] for a in ALL_MOVES for b in ALL_MOVES]
+            for seq in seqs:
+                if (best is None or k + len(seq) < best[0]) and apply_moves(base, seq) == target:
+                    best = (k + len(seq), list(reversed(undone)), seq)
+                    break
+        return best[1], best[2]
 
     def _start_check(self) -> list[dict]:
         """Before any move: does the cube still look like the start state? Mismatch when the
