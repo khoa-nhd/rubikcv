@@ -81,3 +81,33 @@ def test_report_marks_partial_rows():
     assert lines[2].rstrip().endswith("partial") and "partial" not in lines[1]
     test_line = next(l for l in lines if l.startswith("test"))
     assert "final state 50.00%" in test_line and "non-partial only: 100.00%" in test_line
+
+
+def test_model_tag_hashes_content(tmp_path):
+    a, b, c = tmp_path / "m.onnx", tmp_path / "n.onnx", tmp_path / "o.onnx"
+    a.write_bytes(b"aaaa")
+    b.write_bytes(b"bbbb")
+    c.write_bytes(b"aaaa")
+    assert em.model_tag(a) != em.model_tag(b)
+    assert em.model_tag(a) == em.model_tag(c)
+    assert em.model_tag(a).startswith("sha1:") and len(em.model_tag(a)) == 5 + 12
+
+
+def test_read_records_old_cache_is_miss(monkeypatch, tmp_path):
+    calls = _counting(monkeypatch)
+    np.savez_compressed(tmp_path / "a.npz", probs=np.zeros((3, 54, 6)), model=np.array("t"))
+    rec = em.read_records(_src(), None, tmp_path, "t")
+    assert len(calls) == 1 and rec.probs.shape == (3, 54, 6)
+    with np.load(tmp_path / "a.npz") as z:
+        assert {"probs", "block", "R", "coord_R", "t", "dense", "fps", "model"} <= set(z.files)
+
+
+def test_read_records_roundtrip(monkeypatch, tmp_path):
+    calls = _counting(monkeypatch)
+    a = em.read_records(_src(), None, tmp_path, "t")
+    b = em.read_records(_src(), None, tmp_path, "t")
+    assert len(calls) == 1 and a.fps == b.fps
+    for k in ("probs", "block", "R", "coord_R", "t", "dense"):
+        assert np.array_equal(getattr(a, k), getattr(b, k), equal_nan=True)
+    assert a.block.shape == (3, 16) and a.R.shape == (3, 3, 3) and a.t.shape == (3, 3)
+    assert not a.dense.any()

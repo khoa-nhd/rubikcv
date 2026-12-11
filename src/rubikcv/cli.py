@@ -679,7 +679,7 @@ def cmd_eval_live(a) -> None:
 
 
 def cmd_eval_moves(a) -> None:
-    from .eval.moves import evaluate_moves
+    from .eval.moves import evaluate_moves, model_tag
     from .learn.turn_sources import collect_sources, mydata_scramble_sources, mydata_solve_sources
     from .vision.perceive import Perceiver
     clips, mydata = Path(a.clips), Path(a.mydata)
@@ -700,7 +700,7 @@ def cmd_eval_moves(a) -> None:
         raise SystemExit("eval-moves needs a dense model (coord/conf outputs)")
     cache = Path(a.cache)
     cache.mkdir(parents=True, exist_ok=True)
-    tag = f"{model.name} {model.stat().st_size}"
+    tag = model_tag(model)
     print(evaluate_moves(sources, per, cache, tag, beam=a.beam, move_penalty=a.move_penalty,
                          commit_margin=a.commit_margin))
 
@@ -709,7 +709,7 @@ def cmd_solve_report(a) -> None:
     import dataclasses
     import json
 
-    from .eval.moves import read_probs
+    from .eval.moves import model_tag, read_probs
     from .learn.pseudo_turns import align_source
     from .learn.turn_sources import mydata_scramble_sources, mydata_solve_sources
     from .vision.perceive import Perceiver
@@ -729,7 +729,7 @@ def cmd_solve_report(a) -> None:
         raise SystemExit("solve-report needs a dense model (coord/conf outputs)")
     cache = Path(a.cache)
     cache.mkdir(parents=True, exist_ok=True)
-    tag = f"{model.name} {model.stat().st_size}"
+    tag = model_tag(model)
     print(f"{'video':<24} {'split':<5} {'tracked':>7} {'turns':>9} {'stills':>9}  cut  note", flush=True)
     rows, tot = [], {"used": 0, "total": 0, "acc": 0, "still": 0}
     for src in sources:

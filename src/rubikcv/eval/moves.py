@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
+import hashlib
 import os
 import tempfile
 import zipfile
@@ -16,28 +17,87 @@ from ..moves.decode import MoveDecoder
 from ..moves.reference import MoveScore, face_moves, score
 
 
-def read_probs(src: TurnSource, perceiver, cache: Path | None, model_tag: str) -> np.ndarray:
-    """Per-frame colour probabilities (F, 54, 6), cached in `cache/<name>.npz` per model."""
+def model_tag(path: Path) -> str:
+    """Cache key of a model file: "sha1:" + the first 12 hex of the sha1 of its bytes."""
+    h = hashlib.sha1()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return "sha1:" + h.hexdigest()[:12]
+
+
+@dataclass
+class Records:
+    """Per-frame perception records of one source, F frames."""
+    probs: np.ndarray      # (F, 54, 6) colour probs under `pose`, NaN rows without a dense pose
+    block: np.ndarray      # (F, 16) block softmax, NaN rows without a dense pose
+    R: np.ndarray          # (F, 3, 3) rotation of p.pose, NaN without a dense pose
+    coord_R: np.ndarray    # (F, 3, 3) dense solve rotation before choose_identity, NaN without
+    t: np.ndarray          # (F, 3) translation of p.pose, NaN without a dense pose
+    dense: np.ndarray      # (F,) bool
+    fps: float
+
+
+_KEYS = ("probs", "block", "R", "coord_R", "t", "dense", "fps", "model")
+
+
+def _records_from_frames(src: TurnSource, probs: np.ndarray, meta: list) -> Records:
+    from ..cli import _sane_fps
+    import cv2
+    F = len(probs)
+    block = np.full((F, 16), np.nan)
+    R = np.full((F, 3, 3), np.nan)
+    coord_R = np.full((F, 3, 3), np.nan)
+    t = np.full((F, 3), np.nan)
+    dense = np.zeros(F, bool)
+    for i, m in enumerate(meta[:F]):
+        p, pose = m[1], m[2]
+        if p is None or pose is None:
+            continue
+        dense[i] = True
+        if p.block_probs is not None:
+            block[i] = p.block_probs
+        R[i] = np.asarray(pose.R, float)
+        t[i] = np.asarray(pose.t, float).reshape(3)
+        if p.coord_R is not None:
+            coord_R[i] = p.coord_R
+    cap = cv2.VideoCapture(str(src.video))
+    fps = _sane_fps(cap.get(cv2.CAP_PROP_FPS))
+    cap.release()
+    return Records(np.asarray(probs, float), block, R, coord_R, t, dense, float(fps))
+
+
+def read_records(src: TurnSource, perceiver, cache: Path | None, tag: str) -> Records:
+    """Per-frame records, cached in `cache/<name>.npz` per model tag. A cache file missing any
+    key, or written for another model, is a miss and is rewritten."""
     f = None if cache is None else Path(cache) / f"{src.name}.npz"
     if f is not None and f.exists():
         try:
             with np.load(f) as z:
-                if str(z["model"]) == model_tag:
-                    return z["probs"]
+                if all(k in z.files for k in _KEYS) and str(z["model"]) == tag:
+                    return Records(z["probs"], z["block"], z["R"], z["coord_R"], z["t"],
+                                   z["dense"].astype(bool), float(z["fps"]))
         except (zipfile.BadZipFile, OSError, KeyError, ValueError, EOFError):
             pass                                     # unreadable cache: recompute and overwrite
-    probs, _ = read_frames(src, perceiver)
+    probs, meta = read_frames(src, perceiver)
+    rec = _records_from_frames(src, probs, meta)
     if f is not None:
         f.parent.mkdir(parents=True, exist_ok=True)
         fd, tmp = tempfile.mkstemp(suffix=".npz", dir=f.parent)
         try:
             with os.fdopen(fd, "wb") as fh:
-                np.savez_compressed(fh, probs=probs, model=np.array(model_tag))
+                np.savez_compressed(fh, probs=rec.probs, block=rec.block, R=rec.R, coord_R=rec.coord_R,
+                                    t=rec.t, dense=rec.dense, fps=np.array(rec.fps), model=np.array(tag))
             os.replace(tmp, f)
         except BaseException:
             Path(tmp).unlink(missing_ok=True)
             raise
-    return probs
+    return rec
+
+
+def read_probs(src: TurnSource, perceiver, cache: Path | None, model_tag: str) -> np.ndarray:
+    """Per-frame colour probabilities (F, 54, 6), cached per model."""
+    return read_records(src, perceiver, cache, model_tag).probs
 
 
 def decode(probs: np.ndarray, start: str, **decoder_kw) -> tuple[list[str], str]:

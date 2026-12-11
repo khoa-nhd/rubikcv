@@ -37,6 +37,8 @@ class Perception:
     ms: float
     pose_source: str = "corners"   # "dense" (coord head + PnP-RANSAC), "corners" or "none"
     inliers: int = 0               # dense RANSAC inliers (0 on the corners path)
+    block_probs: np.ndarray | None = None   # (16,) softmax behind `block`; None when built without the net
+    coord_R: np.ndarray | None = None       # dense solve's rotation before choose_identity (None on corners)
 
 
 def _sigmoid(x):
@@ -109,12 +111,14 @@ class Perceiver:
         s, c_ = (float(v) for v in out["angle"][0])
         angle = 0.0 if block == NO_TURN else float(np.degrees(np.arctan2(s, c_)) / 4.0)
         p = Perception(corners=corners, pose=None, seg_prob=seg_prob, crop_to_frame=crop_to_frame,
-                       block=block, block_prob=float(bp[block]), angle=angle, ms=0.0, pose_source="none")
+                       block=block, block_prob=float(bp[block]), angle=angle, ms=0.0, pose_source="none",
+                       block_probs=bp)
         K = np.asarray(K, float)
         if "coord" in out and "conf" in out:
             from .dense_pose import choose_identity, solve_dense
             pose_sym, p.inliers = solve_dense(out["coord"][0], out["conf"][0], seg_prob, crop_to_frame, K)
             if pose_sym is not None:
+                p.coord_R = np.array(pose_sym.R, float)
                 p.pose = choose_identity(p, pose_sym, K, prev, state)
                 p.pose_source = "dense"
         if p.pose is None:
