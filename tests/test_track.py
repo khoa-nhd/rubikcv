@@ -277,7 +277,7 @@ def test_pose_filter_alone_does_not_block_identity_switch():
 
 def test_identity_guard_alone_leaves_shown_unfiltered():
     from rubikcv.track import TrackerConfig
-    tr = Tracker(SOLVED, TrackerConfig(identity_guard=True))
+    tr = Tracker(SOLVED, TrackerConfig(identity_guard=True, pose_filter=False))
     for i in range(6):
         tr.step(FrameIn(reading(SOLVED), np.eye(3), np.array([0.0, 0.0, 5.0])), i / 30)
     tr.step(FrameIn(reading(SOLVED), np.eye(3), np.array([0.0, 0.0, 5.05])), 6 / 30)
@@ -296,7 +296,8 @@ def test_lost_resets_pose_filter():
 
 
 def test_pose_filter_off_leaves_shown_raw():
-    tr = Tracker(SOLVED)
+    from rubikcv.track import TrackerConfig
+    tr = Tracker(SOLVED, TrackerConfig(pose_filter=False))
     for i in range(3):
         tr.step(FrameIn(reading(SOLVED), np.eye(3), np.array([0.0, 0.0, 0.5 + 0.1 * i])), i / 30)
     assert np.allclose(tr.shown.t, [0.0, 0.0, 0.7])

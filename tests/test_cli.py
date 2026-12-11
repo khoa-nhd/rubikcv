@@ -281,10 +281,28 @@ def test_recorded_frames_are_saved_with_timestamps(tmp_path):
 
 def test_pose_filter_and_identity_guard_flags():
     p = build_parser()
-    for cmd in (["run-v2"], ["eval-live", "--model", "m.onnx"]):
+    for cmd in (["run-v2"], ["eval-live", "--model", "m.onnx"], ["eval-track", "--model", "m.onnx"]):
         a = p.parse_args(cmd)
-        assert (a.pose_filter, a.identity_guard) == (False, False)
-        a = p.parse_args(cmd + ["--pose-filter"])
-        assert (a.pose_filter, a.identity_guard) == (True, False)
+        assert (a.no_pose_filter, a.identity_guard) == (False, False)
+        a = p.parse_args(cmd + ["--no-pose-filter"])
+        assert (a.no_pose_filter, a.identity_guard) == (True, False)
         a = p.parse_args(cmd + ["--identity-guard"])
-        assert (a.pose_filter, a.identity_guard) == (False, True)
+        assert (a.no_pose_filter, a.identity_guard) == (False, True)
+
+
+def test_run_v2_tracker_defaults():
+    from rubikcv.cli import _tracker_cfg
+    from rubikcv.track import TrackerConfig
+    for cmd in (["run-v2"], ["eval-live", "--model", "m.onnx"], ["eval-track", "--model", "m.onnx"]):
+        cfg = _tracker_cfg(build_parser().parse_args(cmd))
+        assert cfg == TrackerConfig(pose_filter=True)
+        assert cfg.pose_filter and not cfg.resync and not cfg.start_check and not cfg.calibration
+        assert not cfg.identity_guard and cfg.lag_s == 0.0 and cfg.turn_weight == 0.0
+
+
+def test_run_v2_tracker_flags():
+    from rubikcv.cli import _tracker_cfg
+    from rubikcv.track import TrackerConfig
+    for cmd in (["run-v2"], ["eval-live", "--model", "m.onnx"], ["eval-track", "--model", "m.onnx"]):
+        a = build_parser().parse_args(cmd + ["--no-pose-filter", "--lag", "0.2", "--resync"])
+        assert _tracker_cfg(a) == TrackerConfig(pose_filter=False, lag_s=0.2, resync=True)

@@ -56,7 +56,7 @@ class TrackerConfig:
     lag_s: float = 0.0              # look-ahead bound (s); 0 = commit only when the beam agrees
     start_check: bool = False
     resync: bool = False            # Task 9
-    pose_filter: bool = False       # Task 10: one-euro filter + jump gate on the shown pose
+    pose_filter: bool = True        # Task 10: one-euro filter + jump gate on the shown pose
     identity_guard: bool = False    # Task 10b: shown identity switches only when >=2 readable centres agree
     calibration: bool = False       # Task 11
 
