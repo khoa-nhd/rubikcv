@@ -97,3 +97,31 @@ def test_evaluate_track_report(monkeypatch):
     text = str(rep)
     for want in ("syn", "train", "test", "recovery:", "false resyncs/min", "step ms p50/p95"):
         assert want in text
+
+
+def test_replay_records_shown_rotation_per_frame():
+    rec, _ = _records(["R"])
+    rec.dense[3] = False
+    rp = replay(rec, SOLVED, TrackerConfig())
+    assert rp.shown_R.shape == (len(rec.probs), 3, 3)
+    assert np.isnan(rp.shown_R[3]).all()
+    assert np.allclose(rp.shown_R[0], np.eye(3))
+
+
+def test_block_check_scores_both_frames():
+    from rubikcv.cube.blocks import NO_TURN, Block, block_class
+    from rubikcv.eval.track import block_check
+    rec, _ = _records(["R"], still=2, turn=4)
+    F = len(rec.probs)
+    Rz = np.array([[0.0, -1, 0], [1, 0, 0], [0, 0, 1]])
+    rec.coord_R = np.tile(Rz, (F, 1, 1))                  # the block is read in the rotated frame
+    blk = np.zeros((F, 16))
+    blk[:, NO_TURN] = 1.0
+    blk[2:6, :] = 0.0
+    blk[2:6, block_class(Block(1, frozenset({-1})))] = 1.0  # -y layer in coord frame = +x layer shown
+    blk[4:6, :] = 0.0
+    blk[4:6, NO_TURN] = 1.0                               # no-turn frames are skipped
+    rec.block = blk
+    shown = np.tile(np.eye(3), (F, 1, 1))
+    out = block_check([(rec, shown, [(2, 6, (0, frozenset({1})))])])
+    assert out == {"coord_R": 1.0, "R": 0.0, "frames": 2}

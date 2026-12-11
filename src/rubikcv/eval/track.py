@@ -8,12 +8,14 @@ from pathlib import Path
 
 import numpy as np
 
+from ..cube.blocks import NO_TURN
 from ..cube.geometry import FACES
 from ..cube.model import apply_moves
 from ..cube.notation import apply_tokens, canonical
 from ..learn.pseudo_turns import align_source, labelled_segments
 from ..learn.turn_sources import TurnSource, sequence
 from ..moves.reference import face_moves, score
+from ..moves.turn_evidence import block_face_axis, move_axis_layer
 from ..track import FrameIn, Tracker, TrackerConfig
 from .moves import MovesRow, Records, _seconds, _totals, read_records
 
@@ -31,6 +33,7 @@ class Replay:
     resyncs: list[tuple[int, str, str]] = field(default_factory=list)   # (frame, old, new)
     step_ms: np.ndarray = field(default_factory=lambda: np.zeros(0))
     final: str = ""                                          # after the decoder's finish
+    shown_R: np.ndarray = field(default_factory=lambda: np.zeros((0, 3, 3)))   # (F,3,3), NaN untracked
 
 
 def _frame_in(rec: Records, i: int) -> FrameIn:
@@ -58,12 +61,16 @@ def replay(rec: Records, start: str, cfg: TrackerConfig) -> Replay:
     tr = Tracker(start, cfg, rec.fps)
     out = Replay()
     ms = np.zeros(len(rec.probs))
+    shown = np.full((len(rec.probs), 3, 3), np.nan)
     for i in range(len(rec.probs)):
         t0 = time.perf_counter()
         _feed(tr, rec, i, out)
         ms[i] = (time.perf_counter() - t0) * 1000.0
         out.states.append(tr.state)
+        if rec.dense[i] and tr.shown is not None:
+            shown[i] = tr.shown.R
     out.step_ms = ms
+    out.shown_R = shown
     if tr._decoder is not None:
         rest = tr._decoder.finish()
         for m in rest:
@@ -245,3 +252,56 @@ def evaluate_track(sources: list[TurnSource], still: list[TurnSource], perceiver
         minutes += len(rec.probs) / rec.fps / 60.0
     return TrackReport(rows, recovery, len(recovery), false_n, minutes,
                        np.concatenate(step) if step else np.zeros(0))
+
+
+def true_turns(src: TurnSource, al) -> list[tuple[int, int, tuple[int, frozenset[int]]]]:
+    """(first frame, end frame, (axis, layers)) of every used turn segment that is one face move.
+    The face move is in the colour frame of the state before the turn, like the shown identity."""
+    _, _, _, idx = sequence(src)
+    out = []
+    for s, a, b in labelled_segments(al.path, al.checks):
+        if s % 2 == 0:
+            continue
+        tok = src.tokens[idx[(s - 1) // 2]]
+        before = apply_tokens(src.start, src.tokens[:idx[(s - 1) // 2]])
+        try:
+            fm = face_moves(before, [tok])
+        except ValueError:
+            continue
+        if len(fm) == 1:
+            out.append((a, b, move_axis_layer(fm[0])))
+    return out
+
+
+def block_check(items) -> dict:
+    """Share of block-head readings (frames inside used turn segments whose argmax is a turn) whose
+    mapped (axis, layers) equals the true move's, with the block read in the dense coord frame and
+    in the identity-chosen pose frame, each against the shown identity.
+    `items`: (Records, shown_R (F,3,3), turns from `true_turns`)."""
+    hit = {"coord_R": 0, "R": 0}
+    n = 0
+    for rec, shown, turns in items:
+        for a, b, want in turns:
+            for i in range(a, min(b, len(rec.probs))):
+                if not rec.dense[i] or np.isnan(shown[i]).any() or np.isnan(rec.block[i]).any():
+                    continue
+                k = int(np.argmax(rec.block[i]))
+                if k == NO_TURN:
+                    continue
+                n += 1
+                hit["coord_R"] += block_face_axis(k, rec.coord_R[i], shown[i]) == want
+                hit["R"] += block_face_axis(k, rec.R[i], shown[i]) == want
+    return {"coord_R": hit["coord_R"] / n if n else float("nan"),
+            "R": hit["R"] / n if n else float("nan"), "frames": n}
+
+
+def evaluate_block_check(sources: list[TurnSource], perceiver, cache: Path | None, tag: str,
+                         cfg: TrackerConfig) -> dict:
+    items = []
+    for src in sources:
+        rec = read_records(src, perceiver, cache, tag)
+        al = align_source(src, rec.probs)
+        if al is None:
+            continue
+        items.append((rec, replay(rec, canonical(src.start), cfg).shown_R, true_turns(src, al)))
+    return block_check(items)

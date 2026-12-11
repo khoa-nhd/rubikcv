@@ -166,6 +166,8 @@ def build_parser() -> argparse.ArgumentParser:
     et.add_argument("--resync", action="store_true")
     et.add_argument("--pose-filter", action="store_true")
     et.add_argument("--calibration", action="store_true")
+    et.add_argument("--block-check", action="store_true",
+                    help="only measure which frame the block head predicts in (prints a dict, no report)")
     et.add_argument("--json", default=None, help="also write the report as JSON")
 
     sr = sub.add_parser("solve-report", help="label yield of every solve and scramble video")
@@ -752,6 +754,10 @@ def cmd_eval_track(a) -> None:
     cache.mkdir(parents=True, exist_ok=True)
     cfg = TrackerConfig(moves=a.moves, turn_weight=a.turn_weight, lag_s=a.lag, start_check=a.start_check,
                         resync=a.resync, pose_filter=a.pose_filter, calibration=a.calibration)
+    if a.block_check:
+        from .eval.track import evaluate_block_check
+        print(evaluate_block_check(sources, per, cache, model_tag(model), cfg))
+        return
     rep = evaluate_track(sources, still, per, cache, model_tag(model), cfg, trials=a.trials)
     print(rep)
     if a.json:
