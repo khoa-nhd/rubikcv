@@ -11,6 +11,10 @@ Definitions (per processed frame, frames before `start_frame` are skipped):
   (`pl.state` after the frame, so decoded moves are followed), under the shown pose.
 * bad_frames: share of those scored frames with agree < BAD_AGREE.
 * jumps80: shown pose changes by more than JUMP_DEG between consecutive tracked frames.
+  jump_causes splits those jumps (their sum is jumps80): "reacquire" if the pipeline went
+  lost -> track on that frame; else "pose" if the raw dense pose (before the identity choice)
+  itself changed by more than JUMP_DEG; else "identity" (the tracker re-chose the cube's symmetric
+  identity while the raw pose stayed put).
 * moves: every `move` event of the session; move_edit: edit distance to the expected moves.
 * fps: frames / summed `process()` wall time.
 """
@@ -45,14 +49,16 @@ class LiveScore:
     expected: list[str] | None = None
     move_edit: int | None = None
     fps: float = float("nan")
+    jump_causes: dict[str, int] = field(default_factory=lambda: {"identity": 0, "pose": 0, "reacquire": 0})
 
     def row(self) -> str:
         edit = "-" if self.move_edit is None else str(self.move_edit)
         return (f"{self.name:<18} {self.frames:>6} {self.tracked:>8.3f} {self.agree:>7.3f} {self.bad_frames:>6.3f} "
-                f"{self.jumps80:>6} {edit:>9} {self.fps:>6.1f}  {' '.join(self.moves)}")
+                f"{self.jumps80:>6} {self.jump_causes['identity']}/{self.jump_causes['pose']}/{self.jump_causes['reacquire']:<3}"
+                f"{edit:>9} {self.fps:>6.1f}  {' '.join(self.moves)}")
 
 
-HEADER = f"{'session':<18} {'frames':>6} {'tracked':>8} {'agree':>7} {'bad':>6} {'jumps':>6} {'move_edit':>9} {'fps':>6}  moves"
+HEADER = f"{'session':<18} {'frames':>6} {'tracked':>8} {'agree':>7} {'bad':>6} {'jumps':>6} {'id/pose/reacq':<13}{'move_edit':>9} {'fps':>6}  moves"
 
 
 def _angle_deg(Ra: np.ndarray, Rb: np.ndarray) -> float:
@@ -94,8 +100,9 @@ def evaluate_live(entry: dict, perceiver, root: Path | None = None) -> LiveScore
     start = int(entry.get("start_frame", 0))
     frames = tracked = 0
     agrees: list[float] = []
-    prev_R = None
+    prev_R = prev_raw = None
     jumps = 0
+    causes = {"identity": 0, "pose": 0, "reacquire": 0}
     moves: list[str] = []
     spent = 0.0
     i = 0
@@ -116,13 +123,22 @@ def evaluate_live(entry: dict, perceiver, root: Path | None = None) -> LiveScore
             reading = pl.last_debug.get("reading")
             pose = pl.last_debug.get("pose")
             if reading is None or pose is None:
-                prev_R = None       # jumps count consecutive tracked frames only
+                prev_R = prev_raw = None       # jumps count consecutive tracked frames only
                 continue
             tracked += 1
             R = np.asarray(pose.R, float)
             if prev_R is not None and _angle_deg(prev_R, R) > JUMP_DEG:
                 jumps += 1
+                raw = pl.last_debug.get("raw_R")
+                if pl.last_debug.get("reacquired"):
+                    causes["reacquire"] += 1
+                elif raw is not None and prev_raw is not None and _angle_deg(prev_raw, np.asarray(raw, float)) > JUMP_DEG:
+                    causes["pose"] += 1
+                else:
+                    causes["identity"] += 1
             prev_R = R
+            raw = pl.last_debug.get("raw_R")
+            prev_raw = None if raw is None else np.asarray(raw, float)
             conf = np.nan_to_num(reading, nan=0.0)
             sure = conf.max(1) > CONF
             if sure.sum() >= MIN_CONFIDENT:
@@ -136,6 +152,6 @@ def evaluate_live(entry: dict, perceiver, root: Path | None = None) -> LiveScore
         name=video.stem, frames=frames, tracked=tracked / frames if frames else 0.0,
         agree=float(np.mean(agrees)) if agrees else nan,
         bad_frames=float(np.mean([a < BAD_AGREE for a in agrees])) if agrees else nan,
-        jumps80=jumps, moves=moves, expected=expected,
+        jumps80=jumps, jump_causes=causes, moves=moves, expected=expected,
         move_edit=None if expected is None else edit_distance(moves, expected),
         fps=frames / spent if spent > 0 else nan)

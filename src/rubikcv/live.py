@@ -73,11 +73,13 @@ class LearnedPipeline:
         t0 = time.perf_counter()
         events_ = tr.step(fr, ts)
         decode_ms = (time.perf_counter() - t0) * 1e3 if tr.reading is not None else 0.0
+        reacquired = False
         if fr.probs is not None:
             pose = tr.shown
             self._prev_pose, self._prev_box, self._misses = pose, box, 0
             out.append(events.pose(quat_wxyz(pose.R), pose.t, True, ts))
             if self.mode != "track":
+                reacquired = True
                 self.mode = "track"
                 out.append(events.status("track", "tracking the cube"))
         else:
@@ -94,6 +96,8 @@ class LearnedPipeline:
         out += events_
         reading = tr.reading
         self.last_debug = {"pose": pose, "intr": self.intr, "mode": self.mode, "moves": list(tr.history),
+                           "shown_k": tr.shown_k if fr.probs is not None else -1, "reacquired": reacquired,
+                           "raw_R": fr.R if fr.probs is not None else None,
                            "ms": {"perceive": float(perceive_ms), "decode": float(decode_ms)},
                            "reading": reading if p is not None and pose is not None and reading is not None
                            and not np.isnan(reading).all() else None}

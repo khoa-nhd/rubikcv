@@ -38,6 +38,38 @@ def test_eval_live_start_frame(tmp_path, monkeypatch):
     assert s.frames == 8
 
 
+class _FlipPipeline:
+    """Stands in for LearnedPipeline: the raw pose never moves, but the shown identity flips once."""
+    state = SOLVED
+    mode = "track"
+
+    def __init__(self, *a, **k):
+        self.n = 0
+        self.last_debug = {}
+
+    def reset(self):
+        return []
+
+    def process(self, frame, ts):
+        from types import SimpleNamespace
+        self.n += 1
+        flipped = self.n > 3
+        a = math.pi / 2 if flipped else 0.0
+        R = np.array([[math.cos(a), -math.sin(a), 0], [math.sin(a), math.cos(a), 0], [0, 0, 1]])
+        self.last_debug = {"pose": SimpleNamespace(R=R), "reading": reading(SOLVED), "raw_R": np.eye(3),
+                           "shown_k": 5 if flipped else 0, "reacquired": False}
+        return []
+
+
+def test_jump_causes_sum_and_identity_cause(tmp_path, monkeypatch):
+    monkeypatch.setattr("rubikcv.live.LearnedPipeline", _FlipPipeline)
+    s = evaluate_live(_entry(_video(tmp_path / "a.mp4", 8)), FakePerceiver(None))
+    assert s.jumps80 == 1
+    assert s.jump_causes == {"identity": 1, "pose": 0, "reacquire": 0}
+    assert sum(s.jump_causes.values()) == s.jumps80
+    assert "1/0/0" in s.row()
+
+
 def test_eval_live_lost_frames(tmp_path):
     s = evaluate_live(_entry(_video(tmp_path / "a.mp4", 12)), FakePerceiver(None))
     assert s.tracked == 0 and math.isnan(s.agree) and math.isnan(s.bad_frames) and s.jumps80 == 0
