@@ -64,12 +64,15 @@ export function routeEvent(ev, { animator, pose, overlay }) {
       overlay.addMove(ev.move, ev.doubtful === true);
       break;
     case 'status':
-      overlay.setStatus(ev.mode, ev.message, ev.faces_done ?? []);
+      if (ev.mode === 'hint') overlay.showHint(ev.message); // framing advice: not a mode
+      else overlay.setStatus(ev.mode, ev.message, ev.faces_done ?? []);
       break;
     default: // hello and unknown types
       break;
   }
 }
+
+const HINT_MS = 5000;
 
 export class Overlay {
   /** root: the #overlay element; handlers: {onScan, onReset, onResetView}. */
@@ -79,6 +82,7 @@ export class Overlay {
       mode: root.querySelector('[data-mode]'),
       message: root.querySelector('[data-message]'),
       faces: root.querySelector('[data-faces]'),
+      hint: root.querySelector('[data-hint]'),
       moves: root.querySelector('[data-moves]'),
       scan: root.querySelector('[data-scan]'),
     };
@@ -102,6 +106,13 @@ export class Overlay {
     this.el.mode.dataset.mode = mode;
     this.el.message.textContent = message;
     this.el.faces.textContent = mode === 'scan' ? `faces ${facesDone.length}/6 ${facesDone.join(' ')}` : '';
+  }
+
+  /** A framing hint, shown on its own line for HINT_MS; the mode display is left alone. */
+  showHint(message) {
+    this.el.hint.textContent = message;
+    clearTimeout(this.hintTimer);
+    this.hintTimer = setTimeout(() => { this.el.hint.textContent = ''; }, HINT_MS);
   }
 
   /** doubtful: the tracker committed it without a clear winner; shown tinted. */

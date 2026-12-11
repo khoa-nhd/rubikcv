@@ -58,7 +58,7 @@ class EventServer:
     async def broadcast(self, ev: dict) -> None:
         if ev["type"] == "state":
             self.facelets, self._reason = ev["facelets"], ev["reason"]
-        elif ev["type"] == "status":
+        elif ev["type"] == "status" and ev["mode"] != "hint":   # a hint is transient: not the mode
             self._status = ev
         elif ev["type"] == "move":
             self.facelets = apply_moves(self.facelets, [ev["move"]])

@@ -94,3 +94,16 @@ def test_late_client_gets_the_last_status_after_state():
                 assert await _recv(ws2) == events.status("track", "scan complete")
 
     asyncio.run(main())
+
+
+def test_hint_status_is_not_cached_for_late_clients():
+    async def main():
+        async with EventServer(port=0) as srv:
+            await srv.broadcast(events.status("mismatch", "cube does not match"))
+            await srv.broadcast(events.status("hint", "more light"))
+            async with connect(f"ws://localhost:{srv.port}") as ws:
+                await _recv(ws)
+                await _recv(ws)
+                assert await _recv(ws) == events.status("mismatch", "cube does not match")
+
+    asyncio.run(main())

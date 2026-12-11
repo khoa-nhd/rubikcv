@@ -122,3 +122,17 @@ def test_start_check_clears_when_cube_matches():
 
 def test_start_check_off_by_default_has_no_monitor():
     assert Tracker(SOLVED)._monitor is None
+
+
+def test_start_check_ignores_frames_without_a_pose():
+    scramble = apply_moves(SOLVED, "R U R' U' F D2 L B'")
+    tr = Tracker(scramble, _check_cfg())
+    for _ in range(10):
+        tr.step(fin(reading(scramble)), 0.0)
+    still, seen, ev = tr._still, tr._monitor.seen.copy(), []
+    for _ in range(40):
+        ev += tr.step(FrameIn(None, None, None), 0.0)
+    assert ev == [] and tr._still == still and np.array_equal(tr._monitor.seen, seen)
+    for _ in range(40):
+        ev += tr.step(fin(reading(scramble)), 0.0)
+    assert ev == [] and not tr.mismatch and tr.state == scramble

@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { Overlay, routeEvent } from '../src/client.js';
 
 function fakes() {
@@ -90,5 +90,23 @@ describe('Overlay', () => {
     expect(root.els['[data-scan]'].disabled).toBe(false);
     ov.setStatus('track', 'cube found', []);
     expect(root.els['[data-mode]'].textContent).toBe('track');
+  });
+});
+
+describe('framing hints', () => {
+  it('a hint after a track status leaves the mode alone and clears itself', () => {
+    vi.useFakeTimers();
+    const root = fakeRoot();
+    const ov = new Overlay(root, { onScan() {}, onReset() {}, onResetView() {} });
+    const t = { animator: {}, overlay: ov };
+    routeEvent({ type: 'status', mode: 'track', message: 'tracking the cube', faces_done: [] }, t);
+    routeEvent({ type: 'status', mode: 'hint', message: 'more light', faces_done: [] }, t);
+    expect(root.els['[data-mode]'].textContent).toBe('track');
+    expect(root.els['[data-mode]'].dataset.mode).toBe('track');
+    expect(root.els['[data-message]'].textContent).toBe('tracking the cube');
+    expect(root.els['[data-hint]'].textContent).toBe('more light');
+    vi.advanceTimersByTime(5001);
+    expect(root.els['[data-hint]'].textContent).toBe('');
+    vi.useRealTimers();
   });
 });
