@@ -12,6 +12,10 @@ from rubikcv.vision.stickers import detect_stickers
 
 FIXT = Path(__file__).parents[1] / "fixtures" / "real"
 
+# The real frames show a person and are kept out of the repository; the tests run where they exist.
+pytestmark = pytest.mark.skipif(not (FIXT / "cube_080.png").exists(),
+                                reason="private real frames not present (tests/fixtures/real/)")
+
 # min/max of the 9 cell centres of one face in each frame, checked by eye
 FACES = {
     "cube_080": (537, 236, 626, 327),

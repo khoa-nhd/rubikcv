@@ -9,3 +9,4 @@ web/dist/
 data/
 models/
 .claude/
+tests/fixtures/real/
