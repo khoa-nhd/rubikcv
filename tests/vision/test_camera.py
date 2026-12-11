@@ -146,3 +146,19 @@ def test_open_camera_leaves_auto_exposure_by_default():
 
     cap = open_camera(0, capture=Fake)
     assert cv2.CAP_PROP_EXPOSURE not in [p for p, _ in cap.calls]
+
+
+def test_open_camera_sets_brightness_when_given():
+    import cv2
+    from rubikcv.vision.camera import open_camera
+
+    class Fake:
+        def __init__(self, *a):
+            self.calls = []
+
+        def set(self, prop, value):
+            self.calls.append((prop, value))
+            return True
+
+    assert (cv2.CAP_PROP_BRIGHTNESS, 170.0) in open_camera(0, brightness=170, capture=Fake).calls
+    assert cv2.CAP_PROP_BRIGHTNESS not in [p for p, _ in open_camera(0, capture=Fake).calls]

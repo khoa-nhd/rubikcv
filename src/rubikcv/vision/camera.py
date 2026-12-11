@@ -38,7 +38,7 @@ def load_intrinsics(path) -> Intrinsics | None:
 
 
 def open_camera(index: int = 0, size=(640, 480), fps: int | None = None,
-                exposure: float | None = None, capture=None) -> cv2.VideoCapture:
+                exposure: float | None = None, brightness: float | None = None, capture=None) -> cv2.VideoCapture:
     """Open a camera. `fps` asks for MJPG at that rate; `exposure` (log2 seconds, e.g. -6 = 1/64 s)
     locks the exposure, so a darker picture cannot slow the camera down (auto-exposure drops a
     30 fps webcam to ~10 fps in low light)."""
@@ -53,6 +53,8 @@ def open_camera(index: int = 0, size=(640, 480), fps: int | None = None,
     if exposure is not None:
         cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 0.25)      # DirectShow: 0.25 = manual
         cap.set(cv2.CAP_PROP_EXPOSURE, float(exposure))
+    if brightness is not None:
+        cap.set(cv2.CAP_PROP_BRIGHTNESS, float(brightness))   # driver offset (default 128); the setting persists
     return cap
 
 

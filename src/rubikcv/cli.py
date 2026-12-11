@@ -47,9 +47,11 @@ def build_parser() -> argparse.ArgumentParser:
     run2.add_argument("--state", default=SOLVED, help="54 facelets the cube starts in")
     run2.add_argument("--no-moves", action="store_true", help="track the pose only, do not decode layer turns")
     tracker_args(run2)
-    run2.add_argument("--exposure", default="-6",
-                      help="locked exposure (log2 s, -6 = 1/64 s) so the camera keeps 30 fps; 'auto' = auto-exposure")
+    run2.add_argument("--exposure", default="-5",
+                      help="locked exposure (log2 s, -5 = 1/32 s) so the camera keeps 30 fps; 'auto' = auto-exposure")
     run2.add_argument("--fps", type=int, default=30, help="camera frame rate to request (MJPG)")
+    run2.add_argument("--brightness", type=float, default=None,
+                      help="camera brightness offset (driver default 128; brighter but flatter above ~170)")
     run2.add_argument("--record", default=None, help="save the processed frames to this .mp4 (+ .json timestamps)")
     server_args(run2)
 
@@ -393,7 +395,8 @@ def cmd_run_v2(a) -> None:
     per = Perceiver(Path(a.model))
     if not per.dense:
         raise SystemExit("run-v2 needs a dense model (coord/conf outputs)")
-    cap = open_camera(a.camera, fps=a.fps, exposure=None if a.exposure == "auto" else float(a.exposure))
+    cap = open_camera(a.camera, fps=a.fps, exposure=None if a.exposure == "auto" else float(a.exposure),
+                      brightness=a.brightness)
     ok, frame = cap.read()
     if not ok:
         cap.release()
