@@ -87,7 +87,7 @@ class LearnedPipeline:
         reacquired = False
         if fr.probs is not None:
             pose = tr.shown
-            self._prev_pose, self._prev_box, self._misses = pose, box, 0
+            self._prev_pose, self._prev_box, self._misses = tr.steady, box, 0   # the crop follows the unfiltered pose
             out.append(events.pose(quat_wxyz(pose.R), pose.t, True, ts))
             if self.mode != "track":
                 reacquired = True
@@ -103,7 +103,7 @@ class LearnedPipeline:
                     self.mode = "lost"
                     out.append(events.status("lost", "cube lost"))
             else:
-                pose = self._prev_pose
+                pose = tr.shown
         out += events_
         reading = tr.reading
         self.last_debug = {"pose": pose, "intr": self.intr, "mode": self.mode, "moves": list(tr.history),

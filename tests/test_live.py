@@ -296,3 +296,26 @@ def test_reset_clears_hint_timers(monkeypatch):
     assert _hints(pl.process(f, 0.0)) and not _hints(pl.process(f, 1.0))
     pl.reset()
     assert _hints(pl.process(f, 2.0))
+
+
+def test_crop_follows_unfiltered_pose_while_event_is_filtered():
+    from rubikcv.sim.synth import Pose
+    from rubikcv.track import TrackerConfig
+    rng = np.random.default_rng(1)
+    base = _pose()
+    poses = [Pose(R=base.R, t=base.t + rng.normal(0, 0.05, 3)) for _ in range(8)]
+
+    res = {}
+    for on in (False, True):
+        per = FakePerceiver()
+        pl = LearnedPipeline(per, INTR, cfg=TrackerConfig(pose_filter=on))
+        pl.reset()
+        ts = []
+        for i in range(8):
+            per.pose = poses[i]
+            ts.append(_of(pl.process(FRAME, i / 30), "pose")[0]["t"])
+        res[on] = (per, ts)
+    prev = lambda per: [None if p is None else np.asarray(p.t) for p in per.prevs]
+    for a, b in zip(prev(res[False][0]), prev(res[True][0])):
+        assert (a is None and b is None) or np.allclose(a, b)
+    assert not np.allclose(res[False][1], res[True][1])

@@ -91,6 +91,7 @@ class Tracker:
         self._lead_n = 0                # ... for this many consecutive still frames
         self.mismatch = False           # the cube does not match the start state (start check)
         self.shown: Pose | None = None
+        self.steady: Pose | None = None     # the shown pose before the pose filter (what perception follows)
         self.reading: np.ndarray | None = None
         self._pose_filter = PoseFilter()
         self._bias = ColourBias() if c.calibration else None   # feeds the decoder only
@@ -102,6 +103,7 @@ class Tracker:
         self._belief: np.ndarray | None = None    # (24,) accumulated colour evidence for each
         self.shown_k = -1
         self.shown = None
+        self.steady = None
         self.reading = None
         self._pose_filter.reset()
 
@@ -112,6 +114,7 @@ class Tracker:
     def step(self, fr: FrameIn, ts: float) -> list[dict]:
         if fr.probs is not None and fr.R is not None:
             pose, k = self._steady(Pose(R=np.asarray(fr.R, float), t=np.asarray(fr.t, float)), fr.probs)
+            self.steady = pose
             if self.cfg.pose_filter:
                 R, t = self._pose_filter.update(pose.R, pose.t, ts)
                 pose = Pose(R=R, t=t)
