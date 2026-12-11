@@ -41,9 +41,14 @@ class TrackerConfig:
 
 
 class Tracker:
-    def __init__(self, start: str, cfg: TrackerConfig = TrackerConfig(), fps: float = 30.0):
-        self._start, self.cfg, self.fps = start, cfg, fps
+    def __init__(self, start: str, cfg: TrackerConfig | None = None, fps: float = 30.0):
+        self._start, self.cfg, self.fps = start, cfg if cfg is not None else TrackerConfig(), fps
         self.reset()
+
+    def force_state(self, state: str) -> None:
+        """Test hook: set the state and restart the decoder from it. Emits no event."""
+        self.state = state
+        self._decoder = MoveDecoder(state) if self.cfg.moves else None
 
     def reset(self) -> None:
         self.state = self._start

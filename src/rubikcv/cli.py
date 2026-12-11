@@ -150,6 +150,24 @@ def build_parser() -> argparse.ArgumentParser:
     em.add_argument("--move-penalty", type=float, default=MOVE_PENALTY)
     em.add_argument("--commit-margin", type=float, default=COMMIT_MARGIN)
 
+    et = sub.add_parser("eval-track", help="replay cached sessions through the live Tracker and score it")
+    et.add_argument("--model", required=True, help="perception ONNX file (dense)")
+    et.add_argument("--clips", default="data/clips/manifest.json", help="`rubikcv collect` manifest")
+    et.add_argument("--mydata", default="data/mydata", help="folder with manifest.json and solve/")
+    et.add_argument("--still", nargs="*", default=["data/clips/manifest-test4.json",
+                                                   "data/clips/manifest-test.json"],
+                    help="collect manifests whose still phases measure false resyncs")
+    et.add_argument("--cache", default="data/eval/tracker/cache", help="folder for cached per-frame records")
+    et.add_argument("--trials", type=int, default=10, help="recovery trials")
+    et.add_argument("--no-moves", dest="moves", action="store_false", help="disable move decoding")
+    et.add_argument("--turn-weight", type=float, default=0.0)
+    et.add_argument("--lag", type=float, default=0.0, help="TrackerConfig.lag_s")
+    et.add_argument("--start-check", action="store_true")
+    et.add_argument("--resync", action="store_true")
+    et.add_argument("--pose-filter", action="store_true")
+    et.add_argument("--calibration", action="store_true")
+    et.add_argument("--json", default=None, help="also write the report as JSON")
+
     sr = sub.add_parser("solve-report", help="label yield of every solve and scramble video")
     sr.add_argument("--model", required=True, help="perception ONNX file (dense)")
     sr.add_argument("--mydata", default="data/mydata", help="folder with manifest.json and solve/")
@@ -705,6 +723,43 @@ def cmd_eval_moves(a) -> None:
                          commit_margin=a.commit_margin))
 
 
+def cmd_eval_track(a) -> None:
+    import json
+
+    from .eval.moves import model_tag
+    from .eval.track import evaluate_track, still_sources
+    from .learn.turn_sources import collect_sources, mydata_scramble_sources, mydata_solve_sources
+    from .track import TrackerConfig
+    from .vision.perceive import Perceiver
+    clips, mydata = Path(a.clips), Path(a.mydata)
+    sources = []
+    if clips.exists():
+        sources += collect_sources(clips)
+    if (mydata / "manifest.json").exists():
+        sources += mydata_scramble_sources(mydata / "manifest.json")
+    if (mydata / "solve").is_dir():
+        sources += mydata_solve_sources(mydata / "solve")
+    if not sources:
+        raise SystemExit(f"no videos with known moves under {clips} or {mydata}")
+    still = [s for m in a.still if Path(m).exists() for s in still_sources(Path(m))]
+    model = Path(a.model)
+    if not model.exists():
+        raise SystemExit(f"model not found: {model}")
+    per = Perceiver(model)
+    if not per.dense:
+        raise SystemExit("eval-track needs a dense model (coord/conf outputs)")
+    cache = Path(a.cache)
+    cache.mkdir(parents=True, exist_ok=True)
+    cfg = TrackerConfig(moves=a.moves, turn_weight=a.turn_weight, lag_s=a.lag, start_check=a.start_check,
+                        resync=a.resync, pose_filter=a.pose_filter, calibration=a.calibration)
+    rep = evaluate_track(sources, still, per, cache, model_tag(model), cfg, trials=a.trials)
+    print(rep)
+    if a.json:
+        out = Path(a.json)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(rep.to_json(), indent=1), encoding="utf-8")
+
+
 def cmd_solve_report(a) -> None:
     import dataclasses
     import json
@@ -782,7 +837,7 @@ def main(argv=None) -> None:
      "record": cmd_record, "collect": cmd_collect, "eval": cmd_eval, "scramble": cmd_scramble,
      "label": cmd_label, "eval-perception": cmd_eval_perception, "eval-known": cmd_eval_known, "pseudo-label": cmd_pseudo_label,
      "pseudo-label-turns": cmd_pseudo_label_turns, "eval-turns": cmd_eval_turns, "clean-solves": cmd_clean_solves,
-     "eval-moves": cmd_eval_moves, "eval-live": cmd_eval_live, "solve-report": cmd_solve_report,
+     "eval-moves": cmd_eval_moves, "eval-track": cmd_eval_track, "eval-live": cmd_eval_live, "solve-report": cmd_solve_report,
      "eval-synth": cmd_eval_synth,
      "synth-dataset": cmd_synth_dataset}[a.command](a)
 
