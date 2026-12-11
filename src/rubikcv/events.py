@@ -40,6 +40,7 @@ def move(m: str, ts: float, doubtful: bool = False) -> dict:
 
 
 def status(mode: str, message: str, faces_done: Iterable[str] | None = None) -> dict:
-    """mode: "scan" | "track" | "lost"."""
+    """mode: "scan" | "track" | "lost" | "mismatch" (the cube does not match the start state) |
+    "hint" (framing advice: move closer, more light, less glare)."""
     return {"type": "status", "mode": mode, "message": message,
             "faces_done": list(faces_done) if faces_done is not None else []}

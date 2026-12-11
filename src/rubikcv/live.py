@@ -19,6 +19,11 @@ from .vision.camera import Intrinsics
 from .vision.perceive import facelet_probs
 
 LOST_FRAMES = 10      # consecutive frames without a dense pose before the track is dropped
+MIN_BOX = 120         # px: a smaller cube box asks the user to move the cube closer
+MIN_GREY = 50         # mean grey of the box below which the user is asked for more light
+GLARE_GREY, GLARE_SHARE = 250, 0.20   # more than this share of the box at or above this grey: glare
+HINT_EVERY_S = 5.0    # at most one hint of each kind per this many seconds
+_GREY = np.array([0.114, 0.587, 0.299])      # BGR -> grey
 
 
 class LearnedPipeline:
@@ -39,6 +44,7 @@ class LearnedPipeline:
     def _clear(self) -> None:
         self._prev_pose = self._prev_box = None
         self._misses = 0
+        self._hinted: dict[str, float] = {}
         self.tracker.reset()
         self.last_debug = {"pose": None, "intr": self.intr, "mode": self.mode, "moves": []}
 
@@ -64,7 +70,7 @@ class LearnedPipeline:
 
     def process(self, frame, ts: float) -> list[dict]:
         p, box, perceive_ms = acquire(self.perceiver, frame, self._K, self._prev_pose, self._prev_box, None, True)
-        out: list[dict] = []
+        out: list[dict] = self._hints(frame, box, ts)
         tr = self.tracker
         if p is not None and p.pose is not None and p.pose_source == "dense":
             fr = FrameIn(facelet_probs(p, p.pose, self._K, None), p.pose.R, p.pose.t, p.block_probs, p.coord_R)
@@ -102,6 +108,29 @@ class LearnedPipeline:
                            "reading": reading if p is not None and pose is not None and reading is not None
                            and not np.isnan(reading).all() else None}
         self._tick(float(perceive_ms), decode_ms)
+        return out
+
+    def _hints(self, frame, box, ts: float) -> list[dict]:
+        """Framing advice from the cube's box: too small, too dark, glare."""
+        if box is None:
+            return []
+        x0, y0, x1, y1 = (int(round(v)) for v in box)
+        found = []
+        if max(x1 - x0, y1 - y0) < MIN_BOX:
+            found.append(("closer", "move the cube closer"))
+        h, w = frame.shape[:2]
+        crop = np.asarray(frame)[max(y0, 0):min(y1, h):4, max(x0, 0):min(x1, w):4]
+        if crop.size:
+            grey = crop @ _GREY if crop.ndim == 3 else crop.astype(float)
+            if grey.mean() < MIN_GREY:
+                found.append(("dark", "more light"))
+            if (grey >= GLARE_GREY).mean() > GLARE_SHARE:
+                found.append(("glare", "less glare"))
+        out = []
+        for kind, message in found:
+            if ts - self._hinted.get(kind, -np.inf) >= HINT_EVERY_S:
+                self._hinted[kind] = ts
+                out.append(events.status("hint", message))
         return out
 
     def _tick(self, perceive: float, decode: float) -> None:

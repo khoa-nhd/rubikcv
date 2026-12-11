@@ -36,6 +36,11 @@ def _of(evs, kind):
     return [e for e in evs if e["type"] == kind]
 
 
+def _status(evs):
+    """Mode-change statuses: the tiny test frames also draw framing hints, which are not asked about here."""
+    return [e for e in _of(evs, "status") if e["mode"] != "hint"]
+
+
 def test_reset_emits_hello_state_status():
     pl = LearnedPipeline(FakePerceiver(), INTR)
     evs = pl.reset()
@@ -53,9 +58,9 @@ def test_pose_event_on_dense_pose():
     (pe,) = _of(evs, "pose")
     assert pe["tracking"] is True and pe["ts"] == 1.5
     assert np.allclose(pe["q"], quat_wxyz(pose.R)) and np.allclose(pe["t"], pose.t)
-    (st,) = _of(evs, "status")
+    (st,) = _status(evs)
     assert st["mode"] == "track" and pl.mode == "track"
-    assert _of(pl.process(FRAME, 1.6), "status") == []
+    assert _status(pl.process(FRAME, 1.6)) == []
 
 
 def test_no_state_passed_to_perceiver():
@@ -72,9 +77,9 @@ def test_lost_after_ten_empty_frames():
     pl.process(FRAME, 0.0)
     fp.pose = None
     for i in range(LOST_FRAMES - 1):
-        assert _of(pl.process(FRAME, 1.0 + i), "status") == []
+        assert _status(pl.process(FRAME, 1.0 + i)) == []
     evs = pl.process(FRAME, 20.0)
-    assert [e["mode"] for e in _of(evs, "status")] == ["lost"]
+    assert [e["mode"] for e in _status(evs)] == ["lost"]
     assert _of(evs, "pose") == []
     fp.prevs.clear()
     pl.process(FRAME, 21.0)
@@ -245,3 +250,49 @@ def test_identity_not_switched_while_a_layer_turns(colours_fit_reported_pose):
     for _ in range(20):
         _feed(pl, b)                                  # colours prefer another identity mid-turn
     assert np.allclose(_shown(pl), a.R)
+
+
+def _boxed(monkeypatch, box):
+    from rubikcv.live import acquire as real
+    def fake(perceiver, frame, K, prev_pose, prev_box, state, dense):
+        p, _, ms = real(perceiver, frame, K, prev_pose, prev_box, state, dense)
+        return p, box, ms
+    monkeypatch.setattr("rubikcv.live.acquire", fake)
+
+
+def _hints(evs):
+    return [e["message"] for e in _of(evs, "status") if e["mode"] == "hint"]
+
+
+def test_framing_hint_small_box_once_per_5s(monkeypatch):
+    _boxed(monkeypatch, (0, 0, 60, 60))
+    pl = LearnedPipeline(FakePerceiver(_pose()), INTR)
+    got = [(t, _hints(pl.process(np.full((48, 64, 3), 128, np.uint8), t))) for t in (0.0, 1.0, 4.9, 5.0, 9.0, 10.5)]
+    assert [t for t, h in got if h == ["move the cube closer"]] == [0.0, 5.0, 10.5]
+    assert all(h in ([], ["move the cube closer"]) for _, h in got)
+
+
+def test_framing_hint_big_box_is_quiet(monkeypatch):
+    _boxed(monkeypatch, (0, 0, 200, 200))
+    pl = LearnedPipeline(FakePerceiver(_pose()), INTR)
+    assert _hints(pl.process(np.full((48, 64, 3), 128, np.uint8), 0.0)) == []
+
+
+def test_framing_hint_dark_and_glare(monkeypatch):
+    _boxed(monkeypatch, (0, 0, 200, 200))
+    pl = LearnedPipeline(FakePerceiver(_pose()), INTR)
+    assert _hints(pl.process(np.full((48, 64, 3), 10, np.uint8), 0.0)) == ["more light"]
+    bright = np.full((48, 64, 3), 100, np.uint8)
+    bright[:, :32] = 255
+    assert _hints(pl.process(bright, 0.1)) == ["less glare"]
+    assert _hints(pl.process(bright, 1.0)) == []
+    assert pl.mode == "track"
+
+
+def test_reset_clears_hint_timers(monkeypatch):
+    _boxed(monkeypatch, (0, 0, 60, 60))
+    pl = LearnedPipeline(FakePerceiver(_pose()), INTR)
+    f = np.full((48, 64, 3), 128, np.uint8)
+    assert _hints(pl.process(f, 0.0)) and not _hints(pl.process(f, 1.0))
+    pl.reset()
+    assert _hints(pl.process(f, 2.0))

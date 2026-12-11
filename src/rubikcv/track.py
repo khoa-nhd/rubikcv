@@ -13,11 +13,19 @@ from . import events
 from .cube.model import apply_moves
 from .cube.symmetry import CUBE_ROTATIONS
 from .moves.decode import MoveDecoder
+from .moves.monitor import StateMonitor
 from .sim.synth import Pose
 from .vision.dense_pose import _PERM
 
 IDENTITY_FRAME_CLIP = 40.0    # most colour evidence (log-likelihood) one frame can give against an identity
 IDENTITY_SWITCH_COST = 100.0  # colour evidence needed to leave the shown identity (about 3 clear frames)
+START_STILL_FRAMES = 30       # still frames with a reading before the margin test may fire
+START_EARLY_FRAMES = 4        # ... and before the agreement test may: a start far from the cube
+                              # makes the decoder commit garbage moves within a few frames
+START_AGREEMENT = 0.6         # least share of confident facelets that agree with the start state
+START_MARGIN = 40.0           # nats a candidate within 2 moves may lead the start state by; PLACEHOLDER,
+                              # tuned in Task 8 Step 5 (1.5 x the largest lead seen on correct starts)
+MISMATCH_MESSAGE = "cube does not match the start state: make it match, or restart with --state"
 
 
 @dataclass
@@ -34,7 +42,7 @@ class TrackerConfig:
     moves: bool = True
     turn_weight: float = 0.0        # Task 6
     lag_s: float = 0.0              # look-ahead bound (s); 0 = commit only when the beam agrees
-    start_check: bool = False       # Task 8
+    start_check: bool = False
     resync: bool = False            # Task 9
     pose_filter: bool = False       # Task 10
     calibration: bool = False       # Task 11
@@ -49,6 +57,8 @@ class Tracker:
         """Test hook: set the state and restart the decoder from it. Emits no event."""
         self.state = state
         self._decoder = self._new_decoder(state)
+        if self._monitor is not None:
+            self._monitor.reset(state)
 
     def _new_decoder(self, state: str) -> MoveDecoder | None:
         if not self.cfg.moves:
@@ -60,6 +70,11 @@ class Tracker:
         self.state = self._start
         self._decoder = self._new_decoder(self._start)
         self.history: list[str] = []
+        c = self.cfg
+        self._monitor = StateMonitor(self._start) if c.start_check or c.resync or c.calibration else None
+        self._n_moves = 0               # moves committed since the start
+        self._still = 0                 # still frames with a reading since the start
+        self.mismatch = False           # the cube does not match the start state (start check)
         self.shown: Pose | None = None
         self.reading: np.ndarray | None = None
         self.lost()
@@ -84,14 +99,40 @@ class Tracker:
         else:
             self.reading = None
         out: list[dict] = []
-        if self._decoder is not None:
+        mon = self._monitor
+        if mon is not None and self.reading is not None and not self.turning:
+            mon.observe(self.reading)
+            self._still += 1
+            if self.cfg.start_check and self._n_moves == 0 and self._still >= START_EARLY_FRAMES:
+                out += self._start_check()
+        if self._decoder is not None and not self.mismatch:
             reading = self.reading if self.reading is not None else np.full((54, 6), np.nan)
             new = self._decoder.step(reading)
             for m, doubtful in zip(new, self._decoder.last_doubtful):
                 self.state = apply_moves(self.state, [m])
                 self.history = (self.history + [m])[-10:]
+                self._n_moves += 1
+                if mon is not None:
+                    mon.moved(m)
                 out.append(events.move(m, ts, doubtful))
         return out
+
+    def _start_check(self) -> list[dict]:
+        """Before any move: does the cube still look like the start state? Mismatch when the
+        confident facelets mostly disagree with it (from START_EARLY_FRAMES still frames), or a
+        state within two moves explains the readings START_MARGIN nats better (from
+        START_STILL_FRAMES)."""
+        mon = self._monitor
+        bad = bool(mon.agreement() < START_AGREEMENT)                            # nan agrees
+        if not bad and self._still >= START_STILL_FRAMES:
+            cands = mon.candidates([])
+            sc = mon.scores(cands)
+            bad = bool(sc.max() - sc[0] > START_MARGIN)
+        if bad == self.mismatch:
+            return []
+        self.mismatch = bad
+        return [events.status("mismatch", MISMATCH_MESSAGE) if bad
+                else events.status("track", "tracking the cube")]
 
     def _steady(self, colour_pose: Pose, colour: np.ndarray) -> tuple[Pose, int]:
         """The cube is symmetric: the pose is known only up to its 24 rotations, and colours tell
