@@ -14,7 +14,10 @@ Definitions (per processed frame, frames before `start_frame` are skipped):
   jump_causes splits those jumps (their sum is jumps80): "reacquire" if the pipeline went
   lost -> track on that frame; else "pose" if the raw dense pose (before the identity choice)
   itself changed by more than JUMP_DEG; else "identity" (the tracker re-chose the cube's symmetric
-  identity while the raw pose stayed put).
+  identity while the raw pose stayed put). The raw pose is compared with the last frame that had
+  one (held frames keep it); with no raw evidence the jump counts as "pose". "reacquire" counts
+  only a jump on a frame where the pipeline re-acquired while prev_R is still set, so it is
+  normally 0 under the consecutive-tracked-frames definition of jumps80.
 * moves: every `move` event of the session; move_edit: edit distance to the expected moves.
 * fps: frames / summed `process()` wall time.
 """
@@ -52,10 +55,11 @@ class LiveScore:
     jump_causes: dict[str, int] = field(default_factory=lambda: {"identity": 0, "pose": 0, "reacquire": 0})
 
     def row(self) -> str:
+        c = self.jump_causes
+        causes = f"{c['identity']}/{c['pose']}/{c['reacquire']}"
         edit = "-" if self.move_edit is None else str(self.move_edit)
         return (f"{self.name:<18} {self.frames:>6} {self.tracked:>8.3f} {self.agree:>7.3f} {self.bad_frames:>6.3f} "
-                f"{self.jumps80:>6} {self.jump_causes['identity']}/{self.jump_causes['pose']}/{self.jump_causes['reacquire']:<3}"
-                f"{edit:>9} {self.fps:>6.1f}  {' '.join(self.moves)}")
+                f"{self.jumps80:>6} {causes:<13}{edit:>9} {self.fps:>6.1f}  {' '.join(self.moves)}")
 
 
 HEADER = f"{'session':<18} {'frames':>6} {'tracked':>8} {'agree':>7} {'bad':>6} {'jumps':>6} {'id/pose/reacq':<13}{'move_edit':>9} {'fps':>6}  moves"
@@ -100,7 +104,7 @@ def evaluate_live(entry: dict, perceiver, root: Path | None = None) -> LiveScore
     start = int(entry.get("start_frame", 0))
     frames = tracked = 0
     agrees: list[float] = []
-    prev_R = prev_raw = None
+    prev_R = last_raw = None
     jumps = 0
     causes = {"identity": 0, "pose": 0, "reacquire": 0}
     moves: list[str] = []
@@ -123,7 +127,7 @@ def evaluate_live(entry: dict, perceiver, root: Path | None = None) -> LiveScore
             reading = pl.last_debug.get("reading")
             pose = pl.last_debug.get("pose")
             if reading is None or pose is None:
-                prev_R = prev_raw = None       # jumps count consecutive tracked frames only
+                prev_R = None       # jumps count consecutive tracked frames only
                 continue
             tracked += 1
             R = np.asarray(pose.R, float)
@@ -132,13 +136,16 @@ def evaluate_live(entry: dict, perceiver, root: Path | None = None) -> LiveScore
                 raw = pl.last_debug.get("raw_R")
                 if pl.last_debug.get("reacquired"):
                     causes["reacquire"] += 1
-                elif raw is not None and prev_raw is not None and _angle_deg(prev_raw, np.asarray(raw, float)) > JUMP_DEG:
+                elif raw is None or last_raw is None:
+                    causes["pose"] += 1     # no raw evidence: never default to identity
+                elif _angle_deg(last_raw, np.asarray(raw, float)) > JUMP_DEG:
                     causes["pose"] += 1
                 else:
                     causes["identity"] += 1
             prev_R = R
             raw = pl.last_debug.get("raw_R")
-            prev_raw = None if raw is None else np.asarray(raw, float)
+            if raw is not None:     # held-pose frames keep the last real raw pose
+                last_raw = np.asarray(raw, float)
             conf = np.nan_to_num(reading, nan=0.0)
             sure = conf.max(1) > CONF
             if sure.sum() >= MIN_CONFIDENT:

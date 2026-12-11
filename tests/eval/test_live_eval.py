@@ -38,10 +38,17 @@ def test_eval_live_start_frame(tmp_path, monkeypatch):
     assert s.frames == 8
 
 
+def _rz(a):
+    return np.array([[math.cos(a), -math.sin(a), 0], [math.sin(a), math.cos(a), 0], [0, 0, 1]])
+
+
 class _FlipPipeline:
-    """Stands in for LearnedPipeline: the raw pose never moves, but the shown identity flips once."""
+    """Stands in for LearnedPipeline: the shown pose turns 90 deg at frame 4. `raw` says what the
+    raw dense pose does: "still", "jump" (turns too), or "held" (None on frame 3, just before the jump)."""
     state = SOLVED
     mode = "track"
+    raw = "still"
+    reacq = False
 
     def __init__(self, *a, **k):
         self.n = 0
@@ -55,9 +62,12 @@ class _FlipPipeline:
         self.n += 1
         flipped = self.n > 3
         a = math.pi / 2 if flipped else 0.0
-        R = np.array([[math.cos(a), -math.sin(a), 0], [math.sin(a), math.cos(a), 0], [0, 0, 1]])
-        self.last_debug = {"pose": SimpleNamespace(R=R), "reading": reading(SOLVED), "raw_R": np.eye(3),
-                           "shown_k": 5 if flipped else 0, "reacquired": False}
+        R = _rz(a)
+        raw = R if self.raw == "jump" else np.eye(3)
+        if self.raw == "held" and self.n == 3:
+            raw = None
+        self.last_debug = {"pose": SimpleNamespace(R=R), "reading": reading(SOLVED), "raw_R": raw,
+                           "shown_k": 5 if flipped else 0, "reacquired": self.reacq and self.n == 4}
         return []
 
 
@@ -68,6 +78,27 @@ def test_jump_causes_sum_and_identity_cause(tmp_path, monkeypatch):
     assert s.jump_causes == {"identity": 1, "pose": 0, "reacquire": 0}
     assert sum(s.jump_causes.values()) == s.jumps80
     assert "1/0/0" in s.row()
+
+
+def _causes(tmp_path, monkeypatch, **attrs):
+    pl = type("P", (_FlipPipeline,), attrs)
+    monkeypatch.setattr("rubikcv.live.LearnedPipeline", pl)
+    s = evaluate_live(_entry(_video(tmp_path / "a.mp4", 8)), FakePerceiver(None))
+    assert sum(s.jump_causes.values()) == s.jumps80 == 1
+    return s.jump_causes
+
+
+def test_jump_cause_pose(tmp_path, monkeypatch):
+    assert _causes(tmp_path, monkeypatch, raw="jump") == {"identity": 0, "pose": 1, "reacquire": 0}
+
+
+def test_jump_cause_reacquire(tmp_path, monkeypatch):
+    assert _causes(tmp_path, monkeypatch, reacq=True) == {"identity": 0, "pose": 0, "reacquire": 1}
+
+
+def test_jump_cause_held_frames_keep_last_raw(tmp_path, monkeypatch):
+    # raw is None on the frames just before the jump; compare with the last real raw pose (unchanged)
+    assert _causes(tmp_path, monkeypatch, raw="held") == {"identity": 1, "pose": 0, "reacquire": 0}
 
 
 def test_eval_live_lost_frames(tmp_path):
