@@ -46,7 +46,9 @@ def build_parser() -> argparse.ArgumentParser:
     run2.add_argument("--model", default="models/v5/perception-m1.onnx")
     run2.add_argument("--state", default=SOLVED, help="54 facelets the cube starts in")
     run2.add_argument("--no-moves", action="store_true", help="track the pose only, do not decode layer turns")
-    run2.add_argument("--pose-filter", action="store_true", help="steady shown pose (filter + identity guard)")
+    run2.add_argument("--pose-filter", action="store_true", help="steady shown pose (one-euro filter + jump gate)")
+    run2.add_argument("--identity-guard", action="store_true",
+                      help="switch the shown identity only when >=2 readable centres agree")
     run2.add_argument("--record", default=None, help="save the processed frames to this .mp4 (+ .json timestamps)")
     server_args(run2)
 
@@ -137,7 +139,9 @@ def build_parser() -> argparse.ArgumentParser:
     el = sub.add_parser("eval-live", help="score recorded run-v2 sessions against their known state")
     el.add_argument("manifest", nargs="?", default="data/clips/live-manifest.json")
     el.add_argument("--model", required=True, help="perception ONNX file (dense)")
-    el.add_argument("--pose-filter", action="store_true", help="steady shown pose (filter + identity guard)")
+    el.add_argument("--pose-filter", action="store_true", help="steady shown pose (one-euro filter + jump gate)")
+    el.add_argument("--identity-guard", action="store_true",
+                      help="switch the shown identity only when >=2 readable centres agree")
 
     cs = sub.add_parser("clean-solves", help="validate solve videos and clean their notation files")
     cs.add_argument("--src", default="data/mydata/solve", help="folder with <id>.mp4 and <id>.txt")
@@ -167,6 +171,7 @@ def build_parser() -> argparse.ArgumentParser:
     et.add_argument("--start-check", action="store_true")
     et.add_argument("--resync", action="store_true")
     et.add_argument("--pose-filter", action="store_true")
+    et.add_argument("--identity-guard", action="store_true")
     et.add_argument("--calibration", action="store_true")
     et.add_argument("--oracle-calibration", action="store_true",
                     help="only print the final-state gain of an oracle colour bias on the train split")
@@ -385,7 +390,7 @@ def cmd_run_v2(a) -> None:
         raise SystemExit(f"cannot read camera {a.camera}")
     size = (frame.shape[1], frame.shape[0])
     pipe = LearnedPipeline(per, _intrinsics(size), a.state, moves=not a.no_moves, report_every=150,
-                           cfg=TrackerConfig(pose_filter=a.pose_filter))
+                           cfg=TrackerConfig(pose_filter=a.pose_filter, identity_guard=a.identity_guard))
     reader = LatestFrameReader(cap)
     try:
         frames = reader.frames if a.record is None else recorded(reader.frames, Path(a.record))
@@ -694,7 +699,7 @@ def cmd_eval_live(a) -> None:
     scores = []
     for entry in entries:
         try:
-            scores.append(evaluate_live(entry, per, manifest.parent, TrackerConfig(pose_filter=a.pose_filter)))
+            scores.append(evaluate_live(entry, per, manifest.parent, TrackerConfig(pose_filter=a.pose_filter, identity_guard=a.identity_guard)))
         except FileNotFoundError as e:
             raise SystemExit(str(e))
         print(scores[-1].row(), flush=True)
@@ -760,7 +765,8 @@ def cmd_eval_track(a) -> None:
     cache = Path(a.cache)
     cache.mkdir(parents=True, exist_ok=True)
     cfg = TrackerConfig(moves=a.moves, turn_weight=a.turn_weight, lag_s=a.lag, start_check=a.start_check,
-                        resync=a.resync, pose_filter=a.pose_filter, calibration=a.calibration)
+                        resync=a.resync, pose_filter=a.pose_filter, identity_guard=a.identity_guard,
+                        calibration=a.calibration)
     if a.oracle_calibration:
         from .eval.track import evaluate_oracle
         gain = evaluate_oracle(sources, per, cache, model_tag(model))

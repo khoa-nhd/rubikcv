@@ -247,10 +247,10 @@ def _guard_frames(k_new, readable):
     return p
 
 
-def _identity_switches(readable, pose_filter=True):
+def _identity_switches(readable, identity_guard=True, pose_filter=False):
     from rubikcv.track import TrackerConfig
     free = Tracker(SOLVED)
-    tr = Tracker(SOLVED, TrackerConfig(pose_filter=pose_filter))
+    tr = Tracker(SOLVED, TrackerConfig(identity_guard=identity_guard, pose_filter=pose_filter))
     for t_ in (free, tr):
         for _ in range(8):
             t_.step(fin(reading(SOLVED)), 0.0)
@@ -268,7 +268,20 @@ def test_identity_switch_needs_two_centres():
     assert not _identity_switches(0)
     assert not _identity_switches(1)
     assert _identity_switches(2)
-    assert _identity_switches(0, pose_filter=False)      # the guard is part of the pose filter
+    assert _identity_switches(0, identity_guard=False)
+
+
+def test_pose_filter_alone_does_not_block_identity_switch():
+    assert _identity_switches(0, identity_guard=False, pose_filter=True)
+
+
+def test_identity_guard_alone_leaves_shown_unfiltered():
+    from rubikcv.track import TrackerConfig
+    tr = Tracker(SOLVED, TrackerConfig(identity_guard=True))
+    for i in range(6):
+        tr.step(FrameIn(reading(SOLVED), np.eye(3), np.array([0.0, 0.0, 5.0])), i / 30)
+    tr.step(FrameIn(reading(SOLVED), np.eye(3), np.array([0.0, 0.0, 5.05])), 6 / 30)
+    assert np.allclose(tr.shown.t, [0.0, 0.0, 5.05])
 
 
 def test_lost_resets_pose_filter():

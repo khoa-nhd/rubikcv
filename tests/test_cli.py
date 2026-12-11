@@ -277,3 +277,14 @@ def test_recorded_frames_are_saved_with_timestamps(tmp_path):
     cap = cv2.VideoCapture(str(out))
     assert int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) == 3
     cap.release()
+
+
+def test_pose_filter_and_identity_guard_flags():
+    p = build_parser()
+    for cmd in (["run-v2"], ["eval-live", "--model", "m.onnx"]):
+        a = p.parse_args(cmd)
+        assert (a.pose_filter, a.identity_guard) == (False, False)
+        a = p.parse_args(cmd + ["--pose-filter"])
+        assert (a.pose_filter, a.identity_guard) == (True, False)
+        a = p.parse_args(cmd + ["--identity-guard"])
+        assert (a.pose_filter, a.identity_guard) == (False, True)

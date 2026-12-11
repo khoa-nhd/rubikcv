@@ -56,7 +56,8 @@ class TrackerConfig:
     lag_s: float = 0.0              # look-ahead bound (s); 0 = commit only when the beam agrees
     start_check: bool = False
     resync: bool = False            # Task 9
-    pose_filter: bool = False       # Task 10
+    pose_filter: bool = False       # Task 10: one-euro filter + jump gate on the shown pose
+    identity_guard: bool = False    # Task 10b: shown identity switches only when >=2 readable centres agree
     calibration: bool = False       # Task 11
 
 
@@ -223,7 +224,7 @@ class Tracker:
         them apart. One frame's colours are noisy (blur, hands, a bad pose), so the evidence for
         each rotation is accumulated over frames, carried along by continuity (each rotation
         continues the closest one of the last frame), and the shown rotation changes only when
-        another leads by IDENTITY_SWITCH_COST. `colour` is facelet_probs under `colour_pose`;
+        another leads by IDENTITY_SWITCH_COST (and, with cfg.identity_guard, >=2 readable centres agree). `colour` is facelet_probs under `colour_pose`;
         returns the shown pose and its index into colour_pose.R @ CUBE_ROTATIONS."""
         cands = colour_pose.R @ CUBE_ROTATIONS                               # (24, 3, 3)
         if self._decoder is not None and self._decoder.turning:
@@ -244,7 +245,7 @@ class Tracker:
         k = int(np.argmax(belief))
         if carried_shown >= 0 and belief[carried_shown] >= belief[k] - 1e-9:
             k = carried_shown                    # ties keep the shown rotation
-        elif carried_shown >= 0 and self.cfg.pose_filter and not self._centres_agree(colour, k):
+        elif carried_shown >= 0 and self.cfg.identity_guard and not self._centres_agree(colour, k):
             k = carried_shown                    # too few readable centres back the new identity yet
         self._cands, self._belief, self.shown_k = cands, belief, k
         return Pose(R=cands[k], t=np.asarray(colour_pose.t, float).copy()), k
