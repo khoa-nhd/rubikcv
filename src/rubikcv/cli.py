@@ -168,6 +168,8 @@ def build_parser() -> argparse.ArgumentParser:
     et.add_argument("--resync", action="store_true")
     et.add_argument("--pose-filter", action="store_true")
     et.add_argument("--calibration", action="store_true")
+    et.add_argument("--oracle-calibration", action="store_true",
+                    help="only print the final-state gain of an oracle colour bias on the train split")
     et.add_argument("--block-check", action="store_true",
                     help="only measure which frame the block head predicts in (prints a dict, no report)")
     et.add_argument("--json", default=None, help="also write the report as JSON")
@@ -759,6 +761,11 @@ def cmd_eval_track(a) -> None:
     cache.mkdir(parents=True, exist_ok=True)
     cfg = TrackerConfig(moves=a.moves, turn_weight=a.turn_weight, lag_s=a.lag, start_check=a.start_check,
                         resync=a.resync, pose_filter=a.pose_filter, calibration=a.calibration)
+    if a.oracle_calibration:
+        from .eval.track import evaluate_oracle
+        gain = evaluate_oracle(sources, per, cache, model_tag(model))
+        print(f"oracle calibration gain on train final-state rate: {gain * 100:+.1f} points")
+        return
     if a.block_check:
         from .eval.track import evaluate_block_check
         print(evaluate_block_check(sources, per, cache, model_tag(model), cfg))

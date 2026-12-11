@@ -12,6 +12,7 @@ import sys
 import numpy as np
 
 from . import events
+from .calibrate_colour import ColourBias
 from .cube.model import ALL_MOVES, apply_moves
 from .cube.symmetry import CUBE_ROTATIONS
 from .moves.decode import MoveDecoder
@@ -34,6 +35,7 @@ RESYNC_MARGIN = 40.0          # nats a candidate within 2 undos + 2 moves must l
 RESYNC_FRAMES = 15            # consecutive still frames the same candidate must lead; PLACEHOLDER, tuned in Task 9 Step 5
 MIN_DIFF_SEEN = 3             # decayed readable-frame count needed on every facelet where candidate and state
                               # differ; PLACEHOLDER, tuned in Task 9 Step 5
+CALIBRATION_AGREEMENT = 0.8   # least monitor agreement for a frame to teach the colour bias
 CENTRES = np.array([4, 13, 22, 31, 40, 49])
 MISMATCH_MESSAGE = "cube does not match the start state: make it match, or restart with --state"
 
@@ -90,6 +92,7 @@ class Tracker:
         self.shown: Pose | None = None
         self.reading: np.ndarray | None = None
         self._pose_filter = PoseFilter()
+        self._bias = ColourBias() if c.calibration else None   # feeds the decoder only
         self.lost()
 
     def lost(self) -> None:
@@ -120,12 +123,17 @@ class Tracker:
         if mon is not None and self.reading is not None and not self.turning:
             mon.observe(self.reading)
             self._still += 1
+            if self._bias is not None and self._lead_n == 0 and not self.mismatch \
+                    and mon.agreement() >= CALIBRATION_AGREEMENT:
+                self._bias.update(self.reading, self._labels())
             if self.cfg.start_check and self._n_moves == 0 and self._still >= START_EARLY_FRAMES:
                 out += self._start_check()
             if self.cfg.resync and not self.mismatch:
                 out += self._resync(ts)
         if self._decoder is not None and not self.mismatch:
             reading = self.reading if self.reading is not None else np.full((54, 6), np.nan)
+            if self._bias is not None:
+                reading = self._bias.apply(reading)
             new = self._decoder.step(reading)
             for m, doubtful in zip(new, self._decoder.last_doubtful):
                 self.state = apply_moves(self.state, [m])
@@ -135,6 +143,14 @@ class Tracker:
                     mon.moved(m)
                 out.append(events.move(m, ts, doubtful))
         return out
+
+    def _labels(self) -> np.ndarray:
+        """The colour index (URFDLB = 0..5) each readable facelet has in the shown state, -1 where
+        unreadable. Centres are labelled by the shown identity: centre i is face i."""
+        labels = np.array(["URFDLB".index(c) for c in self.state])
+        labels[CENTRES] = np.arange(6)
+        labels[np.isnan(self.reading).any(axis=1)] = -1
+        return labels
 
     def _resync(self, ts: float) -> list[dict]:
         """Called on still frames with a reading (the monitor has just observed it); frames that are

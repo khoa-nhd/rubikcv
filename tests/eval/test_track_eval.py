@@ -140,3 +140,36 @@ def test_evaluate_block_check_skips_test_split(monkeypatch):
     with pytest.raises(StopIteration):
         tk.evaluate_block_check([mk("a", True), mk("b", False)], None, None, "t", TrackerConfig())
     assert seen == ["b"]
+
+
+def _oracle_inputs(bias=0.0):
+    rec, final = _records(["R", "U"])
+    if bias:
+        cls = np.array(["URFDLB".index(c) for c in SOLVED])    # D facelets read U-ish (a washed-out yellow)
+        rec.probs[:, cls == 3, 0] += bias
+        rec.probs[:, cls == 3, 3] -= bias
+    F = len(rec.probs)
+    per_frame = [SOLVED if i < 15 else None for i in range(F)]
+    return rec, (SOLVED, final, per_frame)
+
+
+def test_oracle_gain_zero_on_clean_readings():
+    from rubikcv.eval.track import oracle_gain
+    rec, truth = _oracle_inputs()
+    assert oracle_gain([rec], [truth]) == 0.0
+    assert oracle_gain([], []) == 0.0
+
+
+def test_oracle_gain_never_negative_on_biased_readings():
+    from rubikcv.eval.track import fit_bias, oracle_gain
+    rec, truth = _oracle_inputs(0.5)
+    assert oracle_gain([rec], [truth]) >= 0.0
+    labels = np.full((15, 54), -1)
+    labels[:] = [["URFDLB".index(c) for c in SOLVED]]
+    cb = fit_bias(rec.probs[:15], labels)
+    assert cb.b[3] > cb.b[0]
+
+
+def test_eval_track_cli_has_oracle_flag():
+    from rubikcv.cli import build_parser
+    assert build_parser().parse_args(["eval-track", "--model", "m", "--oracle-calibration"]).oracle_calibration

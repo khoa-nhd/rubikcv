@@ -8,6 +8,7 @@ from pathlib import Path
 
 import numpy as np
 
+from ..calibrate_colour import ColourBias
 from ..cube.blocks import NO_TURN
 from ..cube.geometry import FACES
 from ..cube.model import apply_moves
@@ -17,7 +18,7 @@ from ..learn.turn_sources import TurnSource, sequence
 from ..moves.reference import face_moves, score
 from ..moves.turn_evidence import block_face_axis, move_axis_layer
 from ..track import FrameIn, Tracker, TrackerConfig
-from .moves import MovesRow, Records, _seconds, _totals, read_records
+from .moves import MovesRow, Records, _seconds, _totals, decode, read_records
 
 INVERSE_WINDOW_S = 1.0
 RECOVERY_WITHIN_S = 1.0
@@ -307,3 +308,67 @@ def evaluate_block_check(sources: list[TurnSource], perceiver, cache: Path | Non
             continue
         items.append((rec, replay(rec, canonical(src.start), cfg).shown_R, true_turns(src, al)))
     return block_check(items)
+
+
+def fit_bias(readings: np.ndarray, labels: np.ndarray, steps: int = 200, lr: float = 0.5) -> ColourBias:
+    """The bias that best explains `labels` (F, 54; colour index or -1) over `readings` (F, 54, 6,
+    NaN rows unreadable): ~200 full-batch cross-entropy steps, clipped like the live one."""
+    cb = ColourBias(lr=lr, decay=1.0)
+    use = (labels >= 0) & ~np.isnan(readings).any(axis=2)
+    if not use.any():
+        return cb
+    p, y = readings[use], labels[use]
+    for _ in range(steps):
+        cb.update(p, y)
+    return cb
+
+
+def oracle_gain(records: list[Records], truth_states: list[tuple[str, str, list]]) -> float:
+    """What a perfect colour calibration would be worth: the change in final-state rate (fraction of
+    videos whose decoded final state is right) when each video's bias is fit on its own frames with
+    known truth, then the readings are re-decoded.
+
+    `records[i]` goes with `truth_states[i] = (start, final_ref, per_frame)`: the true state of
+    every labelled still frame (a facelet string, None elsewhere), from `_still_truth`. Both the
+    baseline and the calibrated decode run on the readings under the identity a tracker shows
+    (`Tracker.reading`, colour frame) so labels and readings are in the same frame."""
+    base = cal = n = 0
+    for rec, (start, final_ref, per_frame) in zip(records, truth_states):
+        tr = Tracker(start, TrackerConfig(moves=False), rec.fps)
+        reads = np.full((len(rec.probs), 54, 6), np.nan)
+        labels = np.full((len(rec.probs), 54), -1)
+        for i in range(len(rec.probs)):
+            tr.step(_frame_in(rec, i), i / rec.fps)
+            if tr.reading is None:
+                continue
+            reads[i] = tr.reading
+            if per_frame[i] is not None:
+                labels[i] = [FACES.index(c) for c in per_frame[i]]
+        cb = fit_bias(reads, labels)
+        n += 1
+        base += decode(reads, start)[1] == final_ref
+        cal += decode(np.stack([cb.apply(r) for r in reads]), start)[1] == final_ref
+    return (cal - base) / n if n else 0.0
+
+
+def evaluate_oracle(sources: list[TurnSource], perceiver, cache: Path | None, tag: str) -> float:
+    """`oracle_gain` over the train split (the gate is a tuning decision); prints a line per video."""
+    recs, truths = [], []
+    for src in sources:
+        if src.test:
+            continue
+        try:
+            face_moves(src.start, src.tokens)
+        except ValueError as e:
+            print(f"skip {src.name}: {e}", flush=True)
+            continue
+        rec = read_records(src, perceiver, cache, tag)
+        truth = _still_truth(src, rec)
+        if truth is None or not (truth[1] >= 0).any():
+            continue
+        strs, at, _ = truth
+        recs.append(rec)
+        truths.append((canonical(src.start), canonical(apply_tokens(src.start, src.tokens)),
+                       [strs[a] if a >= 0 else None for a in at]))
+        print(f"{src.name}: {int((at >= 0).sum())} labelled frames", flush=True)
+    return oracle_gain(recs, truths)
