@@ -33,7 +33,7 @@ class FrameIn:
 class TrackerConfig:
     moves: bool = True
     turn_weight: float = 0.0        # Task 6
-    lag_s: float = 0.0              # Task 7
+    lag_s: float = 0.0              # look-ahead bound (s); 0 = commit only when the beam agrees
     start_check: bool = False       # Task 8
     resync: bool = False            # Task 9
     pose_filter: bool = False       # Task 10
@@ -48,11 +48,17 @@ class Tracker:
     def force_state(self, state: str) -> None:
         """Test hook: set the state and restart the decoder from it. Emits no event."""
         self.state = state
-        self._decoder = MoveDecoder(state) if self.cfg.moves else None
+        self._decoder = self._new_decoder(state)
+
+    def _new_decoder(self, state: str) -> MoveDecoder | None:
+        if not self.cfg.moves:
+            return None
+        lag = round(self.cfg.lag_s * self.fps)
+        return MoveDecoder(state, max_lag=lag if self.cfg.lag_s > 0 else None)
 
     def reset(self) -> None:
         self.state = self._start
-        self._decoder = MoveDecoder(self._start) if self.cfg.moves else None
+        self._decoder = self._new_decoder(self._start)
         self.history: list[str] = []
         self.shown: Pose | None = None
         self.reading: np.ndarray | None = None
@@ -80,10 +86,11 @@ class Tracker:
         out: list[dict] = []
         if self._decoder is not None:
             reading = self.reading if self.reading is not None else np.full((54, 6), np.nan)
-            for m in self._decoder.step(reading):
+            new = self._decoder.step(reading)
+            for m, doubtful in zip(new, self._decoder.last_doubtful):
                 self.state = apply_moves(self.state, [m])
                 self.history = (self.history + [m])[-10:]
-                out.append(events.move(m, ts))
+                out.append(events.move(m, ts, doubtful))
         return out
 
     def _steady(self, colour_pose: Pose, colour: np.ndarray) -> tuple[Pose, int]:

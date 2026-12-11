@@ -30,8 +30,13 @@ def turn(face: str | None, angle: float) -> dict:
     return {"type": "turn", "face": face, "angle": float(angle)}
 
 
-def move(m: str, ts: float) -> dict:
-    return {"type": "move", "move": m, "ts": float(ts)}
+def move(m: str, ts: float, doubtful: bool = False) -> dict:
+    """doubtful: committed by the look-ahead limit while a close rival disagreed. The key is sent
+    only when true, so old clients see the same events."""
+    ev = {"type": "move", "move": m, "ts": float(ts)}
+    if doubtful:
+        ev["doubtful"] = True
+    return ev
 
 
 def status(mode: str, message: str, faces_done: Iterable[str] | None = None) -> dict:

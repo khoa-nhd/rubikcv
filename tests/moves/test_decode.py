@@ -141,3 +141,57 @@ def test_rotations_off_keeps_old_behaviour():
         dec.step(p)
     dec.finish()
     assert dec.committed != ["R", "U'", "F2"]
+
+
+def _noisy_six_moves():
+    frames, _ = frames_for(["R", "U'", "F2", "L", "D'", "B2"], still=6, turn=3)
+    rng = np.random.default_rng(3)
+    frames = [np.clip(p + rng.normal(0, 0.08, p.shape), 1e-3, None) for p in frames]
+    return [p / p.sum(1, keepdims=True) for p in frames]
+
+
+def test_max_lag_none_is_identical():
+    frames = _noisy_six_moves()
+    dec = MoveDecoder(SOLVED, max_lag=None)
+    far = MoveDecoder(SOLVED, max_lag=10**6)
+    stepped = []
+    for i, p in enumerate(frames):
+        s = dec.step(p)
+        assert far.step(p) == s and dec.last_doubtful == [False] * len(s)
+        np.testing.assert_array_equal(far._score, dec._score)
+        if s:
+            stepped.append((i, s))
+    # recorded from the decoder before max_lag existed
+    assert stepped == [(10, ["R"]), (19, ["U'"]), (28, ["F2"]), (37, ["L"]), (46, ["D'"]),
+                       (55, ["B2"])]
+    assert float(dec._score.sum()) == -89368.87461390303
+    assert dec.finish() == far.finish() == []
+
+
+def _ambiguous_r(bias=0.02):
+    """Still solved, R turning, then a reading halfway between the R and R' states (R ahead)."""
+    r, ri = apply_moves(SOLVED, "R"), apply_moves(SOLVED, "R'")
+    mix = (0.5 + bias) * reading(r) + (0.5 - bias) * reading(ri)
+    frames = [reading(SOLVED)] * 10 + [turning(SOLVED, "R")] * 4
+    return frames + [mix] * 20, 14
+
+
+def test_ambiguous_waits_without_lag():
+    frames, _ = _ambiguous_r()
+    dec, moves, stepped = decode(frames)
+    assert not any(stepped) and moves == ["R"]
+    assert dec.last_doubtful == [True]          # finish: R' was close behind
+
+
+def test_max_lag_forces_commit():
+    frames, arrival = _ambiguous_r()
+    dec = MoveDecoder(SOLVED, max_lag=6)
+    stepped, doubtful = [], []
+    for p in frames:
+        stepped.append(dec.step(p))
+        doubtful.append(dec.last_doubtful)
+    when = next(f for f, new in enumerate(stepped) if new)
+    assert stepped[when] == ["R"] and doubtful[when] == [True]
+    assert arrival < when <= arrival + 7       # committed once its end frame is < frame - 6
+    assert sum(stepped, []) == ["R"]
+    assert dec.finish() == [] and dec.committed == ["R"]

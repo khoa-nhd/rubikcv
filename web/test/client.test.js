@@ -37,17 +37,48 @@ describe('routeEvent', () => {
       ['setTarget', 'R', 12.5],
       ['setTarget', null, 0],
       ['commit', "R'"],
-      ['addMove', "R'"],
+      ['addMove', "R'", false],
       ['setStatus', 'scan', 'm', ['U']],
     ]);
   });
 });
 
+// a minimal DOM element: the test environment is node, without a document
+function fakeEl() {
+  return {
+    textContent: '', className: '', dataset: {}, disabled: false, children: [],
+    addEventListener() {},
+    replaceChildren(...kids) {
+      this.children = kids;
+      this.textContent = kids.map((k) => k.textContent).join('');
+    },
+    ownerDocument: { createElement: () => fakeEl() },
+  };
+}
+
 function fakeRoot() {
   const els = {};
-  const el = () => ({ textContent: '', dataset: {}, disabled: false, addEventListener() {} });
-  return { els, querySelector: (sel) => (els[sel] ??= el()) };
+  return { els, querySelector: (sel) => (els[sel] ??= fakeEl()) };
 }
+
+describe('doubtful moves', () => {
+  it('routeEvent move with doubtful tints the move', () => {
+    const { calls, targets } = fakes();
+    routeEvent({ type: 'move', move: 'U', ts: 1, doubtful: true }, targets);
+    expect(calls).toEqual([['commit', 'U'], ['addMove', 'U', true]]);
+
+    const root = fakeRoot();
+    const ov = new Overlay(root, { onScan() {}, onReset() {}, onResetView() {} });
+    const t = { animator: { commit() {} }, overlay: ov };
+    routeEvent({ type: 'move', move: 'R', ts: 1 }, t);
+    routeEvent({ type: 'move', move: 'U', ts: 2, doubtful: true }, t);
+    const kids = root.els['[data-moves]'].children;
+    expect(kids.map((k) => k.textContent)).toEqual(['R', 'U']);
+    expect(kids.map((k) => k.className)).toEqual(['', 'doubtful']);
+    ov.clearMoves();
+    expect(root.els['[data-moves]'].children).toEqual([]);
+  });
+});
 
 describe('Overlay', () => {
   it('shows demo while offline and an unknown mode once connected until a status arrives', () => {

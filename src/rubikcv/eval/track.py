@@ -72,12 +72,12 @@ def replay(rec: Records, start: str, cfg: TrackerConfig) -> Replay:
     out.step_ms = ms
     out.shown_R = shown
     if tr._decoder is not None:
-        rest = tr._decoder.finish()
-        for m in rest:
+        rest = tr._decoder.finish()       # forced at the end: doubtful as the decoder judges it
+        for m, doubtful in zip(rest, tr._decoder.last_doubtful):
             tr.state = apply_moves(tr.state, [m])
             out.moves.append(m)
             out.frames.append(max(len(rec.probs) - 1, 0))
-            out.doubtful.append(False)
+            out.doubtful.append(doubtful)
     out.final = tr.state
     return out
 

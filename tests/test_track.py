@@ -45,3 +45,16 @@ def test_tracker_none_frame_holds_state():
     assert tr.step(FrameIn(None, None, None), 0.0) == []
     assert tr.reading is None
     assert tr.state == SOLVED
+
+
+def test_lag_emits_doubtful_moves():
+    from rubikcv.track import TrackerConfig
+
+    from .moves.test_decode import _ambiguous_r
+    assert Tracker(SOLVED)._decoder.max_lag is None
+    tr = Tracker(SOLVED, TrackerConfig(lag_s=0.2), fps=30.0)
+    assert tr._decoder.max_lag == 6
+    frames, _ = _ambiguous_r()
+    evs = [e for f in frames for e in tr.step(fin(f), 0.0)]
+    assert evs == [{"type": "move", "move": "R", "ts": 0.0, "doubtful": True}]
+    assert tr.state == apply_moves(SOLVED, "R")

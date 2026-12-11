@@ -61,7 +61,7 @@ export function routeEvent(ev, { animator, pose, overlay }) {
       break;
     case 'move':
       animator.commit(ev.move);
-      overlay.addMove(ev.move);
+      overlay.addMove(ev.move, ev.doubtful === true);
       break;
     case 'status':
       overlay.setStatus(ev.mode, ev.message, ev.faces_done ?? []);
@@ -104,13 +104,20 @@ export class Overlay {
     this.el.faces.textContent = mode === 'scan' ? `faces ${facesDone.length}/6 ${facesDone.join(' ')}` : '';
   }
 
-  addMove(move) {
-    this.moves = [...this.moves, move].slice(-MAX_MOVES_SHOWN);
-    this.el.moves.textContent = this.moves.join(' ');
+  /** doubtful: the tracker committed it without a clear winner; shown tinted. */
+  addMove(move, doubtful = false) {
+    this.moves = [...this.moves, { move, doubtful }].slice(-MAX_MOVES_SHOWN);
+    const doc = this.el.moves.ownerDocument;
+    this.el.moves.replaceChildren(...this.moves.map((m) => {
+      const span = doc.createElement('span');
+      span.textContent = m.move;
+      if (m.doubtful) span.className = 'doubtful';
+      return span;
+    }));
   }
 
   clearMoves() {
     this.moves = [];
-    this.el.moves.textContent = '';
+    this.el.moves.replaceChildren();
   }
 }

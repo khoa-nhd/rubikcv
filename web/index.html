@@ -30,7 +30,9 @@
       #overlay [data-mode] { font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; }
       #overlay [data-mode][data-mode='lost'] { color: #b4321f; }
       #overlay [data-message], #overlay [data-faces] { color: #4a505a; }
-      #overlay [data-moves] { font-family: ui-monospace, Consolas, monospace; word-spacing: 0.2em; min-height: 1.45em; }
+      #overlay [data-moves] { font-family: ui-monospace, Consolas, monospace; min-height: 1.45em; }
+      #overlay [data-moves] span + span { margin-left: 0.5em; }
+      #overlay [data-moves] .doubtful { color: #9a5b00; background: #fbe7bf; border-radius: 3px; padding: 0 2px; }
       #overlay .buttons { display: flex; gap: 6px; margin-top: 8px; }
       #overlay button {
         flex: 1; padding: 4px 0; font: inherit; color: inherit; cursor: pointer;

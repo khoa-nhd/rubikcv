@@ -229,6 +229,7 @@ def test_identity_free_after_lost(colours_fit_reported_pose):
 class _TurningDecoder:
     """Stands in for MoveDecoder in the middle of a layer turn."""
     turning = True
+    last_doubtful: list[bool] = []
 
     def step(self, probs):
         return []

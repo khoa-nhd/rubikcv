@@ -36,3 +36,9 @@ def test_status():
     assert events.status("lost", "x") == {"type": "status", "mode": "lost", "message": "x",
                                           "faces_done": []}
     assert events.status("scan", "y", ["U", "R"])["faces_done"] == ["U", "R"]
+
+
+def test_move_event_doubtful_flag():
+    assert events.move("R", 1.0) == {"type": "move", "move": "R", "ts": 1.0}
+    assert "doubtful" not in events.move("R", 1.0, False)
+    assert events.move("R", 1.0, True)["doubtful"] is True
