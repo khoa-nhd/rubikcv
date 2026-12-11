@@ -9,10 +9,9 @@ from __future__ import annotations
 import numpy as np
 from scipy.spatial.transform import Rotation
 
+BETA_T = 1.0           # translation: cutoff gain per cubie/s
 D_CUTOFF = 1.0          # Hz, smoothing of the speed estimate
-T_SPEED_SCALE = 1000.0  # translation speed is measured in mm/s (t is in metres)
 FALLBACK_DT = 1 / 30
-SPEED_FLOOR_DEG_S = 90.0   # speed below this (3 deg of jitter per frame at 30 fps) does not open the cutoff
 
 
 def _alpha(cutoff: float, dt: float) -> float:
@@ -25,8 +24,13 @@ def _angle_deg(qa: np.ndarray, qb: np.ndarray) -> float:
 
 
 class PoseFilter:
-    def __init__(self, min_cutoff: float = 1.0, beta: float = 0.05, jump_deg: float = 60.0):
+    def __init__(self, min_cutoff: float = 1.0, beta: float = 0.05, jump_deg: float = 60.0,
+                 beta_t: float = BETA_T, speed_floor_deg_s: float = 90.0):
+        # `speed_floor_deg_s`: rotation speed below it (3 deg of jitter per frame at 30 fps) does not
+        # open the cutoff; `beta_t`: the same for translation (speed in cubie/s). Both are tuned
+        # in Task 10 Step 5: a higher floor / lower beta trades lag for less jitter.
         self.min_cutoff, self.beta, self.jump_deg = min_cutoff, beta, jump_deg
+        self.beta_t, self.speed_floor_deg_s = beta_t, speed_floor_deg_s
         self.reset()
 
     def reset(self) -> None:
@@ -60,11 +64,11 @@ class PoseFilter:
         a_d = _alpha(D_CUTOFF, dt)
         speed = _angle_deg(q, self._q) / dt
         self._dq_speed += a_d * (speed - self._dq_speed)
-        a = _alpha(self.min_cutoff + self.beta * max(0.0, self._dq_speed - SPEED_FLOOR_DEG_S), dt)
+        a = _alpha(self.min_cutoff + self.beta * max(0.0, self._dq_speed - self.speed_floor_deg_s), dt)
         qn = self._q + a * (q - self._q)
         self._q = qn / np.linalg.norm(qn)
-        tspeed = float(np.linalg.norm(t - self._t)) * T_SPEED_SCALE / dt
+        tspeed = float(np.linalg.norm(t - self._t)) / dt
         self._dt_speed += a_d * (tspeed - self._dt_speed)
-        at = _alpha(self.min_cutoff + self.beta * self._dt_speed, dt)
+        at = _alpha(self.min_cutoff + self.beta_t * self._dt_speed, dt)
         self._t = self._t + at * (t - self._t)
         return Rotation.from_quat(self._q).as_matrix(), self._t.copy()

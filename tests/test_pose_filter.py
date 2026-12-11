@@ -58,3 +58,28 @@ def test_filter_accepts_persisting_jump_and_resets():
     f.reset()
     out, _ = f.update(rot(30), T0, 6 * DT)
     assert ang(out, rot(30)) < 1e-6
+
+
+def test_filter_translation_jitter_reduced_and_steady_move_lag_small():
+    rng = np.random.default_rng(0)
+    f = PoseFilter()
+    inp, out = [], []
+    for i in range(300):                       # t is in cubie units
+        t = rng.normal(0, 0.02, 3)
+        inp.append(np.linalg.norm(t))
+        out.append(np.linalg.norm(f.update(rot(0), t, i * DT)[1]))
+    rms = lambda x: float(np.sqrt(np.mean(np.square(x[30:]))))
+    assert rms(out) < 0.5 * rms(inp)
+    f = PoseFilter()
+    for i in range(10):                        # 0.5 cubie/s
+        _, t = f.update(rot(0), np.array([0.5 * i * DT, 0, 0]), i * DT)
+    assert 0.5 * 9 * DT - t[0] < 0.05
+
+
+def test_filter_slow_rotation_lag_bounded():
+    f = PoseFilter()
+    for i in range(30):                        # 3 deg/frame = 90 deg/s
+        out, _ = f.update(rot(3 * i), T0, i * DT)
+    lag = ang(out, rot(3 * 29))
+    print(f"slow rotation lag: {lag:.1f} deg")
+    assert lag <= 20

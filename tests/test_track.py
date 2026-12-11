@@ -293,6 +293,6 @@ def test_pose_filter_smooths_shown_translation():
     from rubikcv.track import TrackerConfig
     tr = Tracker(SOLVED, TrackerConfig(pose_filter=True))
     for i in range(6):
-        tr.step(FrameIn(reading(SOLVED), np.eye(3), np.array([0.0, 0.0, 0.5])), i / 30)
-    tr.step(FrameIn(reading(SOLVED), np.eye(3), np.array([0.0, 0.0, 0.55])), 6 / 30)
-    assert 0.5 < tr.shown.t[2] < 0.55
+        tr.step(FrameIn(reading(SOLVED), np.eye(3), np.array([0.0, 0.0, 5.0])), i / 30)
+    tr.step(FrameIn(reading(SOLVED), np.eye(3), np.array([0.0, 0.0, 5.05])), 6 / 30)
+    assert 5.0 < tr.shown.t[2] < 5.05
