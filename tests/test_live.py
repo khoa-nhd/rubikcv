@@ -58,11 +58,12 @@ def test_pose_event_on_dense_pose():
     assert _of(pl.process(FRAME, 1.6), "status") == []
 
 
-def test_state_passed_to_perceiver():
+def test_no_state_passed_to_perceiver():
+    """The tracker owns identity: the perceiver is always asked for the dense pose with state=None."""
     fp = FakePerceiver(_pose())
     pl = LearnedPipeline(fp, INTR)
     pl.process(FRAME, 0.0)
-    assert fp.states and all(s == pl.state for s in fp.states)
+    assert fp.states and all(s is None for s in fp.states)
 
 
 def test_lost_after_ten_empty_frames():
@@ -118,7 +119,7 @@ def test_identity_uses_decoded_state(monkeypatch):
     fp = FakePerceiver(_pose())
     pl = LearnedPipeline(fp, INTR)
     _run(pl, len(R_FRAMES))
-    assert fp.states[0] == SOLVED and fp.states[-1] == R_STATE
+    assert all(s is None for s in fp.states) and pl.tracker.state == R_STATE
 
 
 def test_no_moves_flag(monkeypatch):
