@@ -110,3 +110,39 @@ def test_latest_frame_reader_stops_on_request():
             stop.set()
     reader.close()
     assert n == 5 and not reader.failed
+
+
+def test_open_camera_locks_exposure_and_asks_mjpg_fps():
+    import cv2
+    from rubikcv.vision.camera import open_camera
+
+    class Fake:
+        def __init__(self, *a):
+            self.calls = []
+
+        def set(self, prop, value):
+            self.calls.append((prop, value))
+            return True
+
+    cap = open_camera(0, fps=30, exposure=-6, capture=Fake)
+    props = [p for p, _ in cap.calls]
+    assert (cv2.CAP_PROP_FPS, 30) in cap.calls
+    assert (cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG")) in cap.calls
+    assert props.index(cv2.CAP_PROP_AUTO_EXPOSURE) < props.index(cv2.CAP_PROP_EXPOSURE)
+    assert (cv2.CAP_PROP_EXPOSURE, -6.0) in cap.calls
+
+
+def test_open_camera_leaves_auto_exposure_by_default():
+    import cv2
+    from rubikcv.vision.camera import open_camera
+
+    class Fake:
+        def __init__(self, *a):
+            self.calls = []
+
+        def set(self, prop, value):
+            self.calls.append((prop, value))
+            return True
+
+    cap = open_camera(0, capture=Fake)
+    assert cv2.CAP_PROP_EXPOSURE not in [p for p, _ in cap.calls]

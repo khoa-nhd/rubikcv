@@ -37,11 +37,22 @@ def load_intrinsics(path) -> Intrinsics | None:
                       size=(int(data["size"][0]), int(data["size"][1])))
 
 
-def open_camera(index: int = 0, size=(640, 480)) -> cv2.VideoCapture:
+def open_camera(index: int = 0, size=(640, 480), fps: int | None = None,
+                exposure: float | None = None, capture=None) -> cv2.VideoCapture:
+    """Open a camera. `fps` asks for MJPG at that rate; `exposure` (log2 seconds, e.g. -6 = 1/64 s)
+    locks the exposure, so a darker picture cannot slow the camera down (auto-exposure drops a
+    30 fps webcam to ~10 fps in low light)."""
     backend = cv2.CAP_DSHOW if sys.platform == "win32" else cv2.CAP_ANY
-    cap = cv2.VideoCapture(index, backend)
+    cap = (capture or cv2.VideoCapture)(index, backend)
+    if fps is not None:
+        cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
     cap.set(cv2.CAP_PROP_FRAME_WIDTH, size[0])
     cap.set(cv2.CAP_PROP_FRAME_HEIGHT, size[1])
+    if fps is not None:
+        cap.set(cv2.CAP_PROP_FPS, fps)
+    if exposure is not None:
+        cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 0.25)      # DirectShow: 0.25 = manual
+        cap.set(cv2.CAP_PROP_EXPOSURE, float(exposure))
     return cap
 
 
