@@ -4,7 +4,7 @@ import os
 import numpy as np
 
 from rubikcv import collect
-from rubikcv.collect import (CHECK, COUNTDOWN, DONE, INTRO, RECORDING, SCRAMBLE, SOLVE, Session,
+from rubikcv.collect import (CHECK, DONE, INTRO, RECORDING, SCRAMBLE, SOLVE, Session,
                              load_manifest, write_manifest)
 from rubikcv.cube.model import SOLVED, apply_moves
 from rubikcv.label.core import scramble
@@ -18,11 +18,10 @@ def _session(tmp_path, n=0, seconds=None):
 
 
 def _record(s, t, scramble_s=6.0, show_s=4.0):
-    """SPACE -> countdown -> scramble -> SPACE -> show faces -> SPACE (stop), from time t."""
+    """SPACE -> scramble (recording starts at once) -> SPACE -> show faces -> SPACE (stop)."""
     s.on_key(32, t)
-    s.tick(t + collect.COUNTDOWN_S)
     assert s.phase == RECORDING
-    t0 = t + collect.COUNTDOWN_S
+    t0 = t
     s.on_key(32, t0 + scramble_s)
     assert s.scrambled_at == scramble_s and not s.recording_done(t0 + scramble_s)
     stop = t0 + scramble_s + show_s
@@ -70,10 +69,8 @@ def test_numbering_uses_highest_file_on_disk(tmp_path):
 def test_quick_double_taps_are_ignored(tmp_path):
     s = _session(tmp_path)
     s.on_key(32, 1.0)
-    s.on_key(32, 1.5)                               # during the countdown: ignored
-    assert s.phase == COUNTDOWN
-    t0 = 1.0 + collect.COUNTDOWN_S
-    s.tick(t0)
+    assert s.phase == RECORDING                     # no countdown: recording starts at once
+    t0 = 1.0
     s.on_key(32, t0 + 1.0)                          # too soon to be a finished scramble
     assert s.scrambled_at is None
     s.on_key(32, t0 + collect.MIN_REC_S)
@@ -87,15 +84,13 @@ def test_quick_double_taps_are_ignored(tmp_path):
 def test_no_limit_by_default_and_optional_max(tmp_path):
     s = _session(tmp_path)
     s.on_key(32, 1.0)
-    s.tick(5.0)
-    assert not s.recording_done(5.0 + 10000)
+    assert not s.recording_done(1.0 + 10000)
     (tmp_path / "b").mkdir()
     s2 = _session(tmp_path / "b", seconds=2.0)
     s2.on_key(32, 1.0)
-    s2.tick(4.0)
-    assert s2.recording_done(6.0) and not s2.recording_done(5.0)
+    assert s2.recording_done(3.0) and not s2.recording_done(2.5)
     (s2.out / s2.clip).write_bytes(b"x")
-    assert s2.finish_clip(6.0)["scrambled_at"] == 2.0     # never marked: the whole clip
+    assert s2.finish_clip(3.0)["scrambled_at"] == 2.0     # never marked: the whole clip
 
 
 def test_unlimited_never_ends_but_n_does(tmp_path):
@@ -114,7 +109,7 @@ def test_render_all_phases(tmp_path):
     s = _session(tmp_path)
     _record(s, 1.0)
     frame = np.zeros((240, 320, 3), np.uint8)
-    for phase in (INTRO, SCRAMBLE, COUNTDOWN, RECORDING, CHECK, SOLVE, DONE):
+    for phase in (INTRO, SCRAMBLE, RECORDING, CHECK, SOLVE, DONE):
         s.phase = phase
         out = collect.render(frame, s, 5.0)
         assert out.shape == frame.shape
@@ -192,7 +187,6 @@ def test_collect_loop_records_two_clips(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(collect.cv2, "waitKey", lambda *a, **k: 32)     # SPACE every frame
     monkeypatch.setattr(collect.cv2, "getWindowProperty", lambda *a, **k: 1)
     monkeypatch.setattr(collect.cv2, "destroyAllWindows", lambda: None)
-    monkeypatch.setattr(collect, "COUNTDOWN_S", 0.0)
     monkeypatch.setattr(collect, "DONE_S", 0.0)
     monkeypatch.setattr(collect, "MIN_REC_S", 0.0)
     (tmp_path / "clip1.mp4").write_bytes(b"x")

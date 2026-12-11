@@ -19,13 +19,12 @@ from .label.core import scramble
 from .palette import COLORS_BGR
 
 SCRAMBLE_MOVES = 20
-COUNTDOWN_S = 3.0
 MIN_REC_S = 3.0
 DONE_S = 2.0
 WINDOW = "rubikcv collect"
 
-INTRO, SCRAMBLE, COUNTDOWN, RECORDING, CHECK, SOLVE, DONE = (
-    "intro", "scramble", "countdown", "recording", "check", "solve", "done")
+INTRO, SCRAMBLE, RECORDING, CHECK, SOLVE, DONE = (
+    "intro", "scramble", "recording", "check", "solve", "done")
 _CLIP_RE = re.compile(r"clip(\d+)\.mp4$")
 HEADER = "SOLVED cube, WHITE top, GREEN facing you. SPACE: record, then do these moves"
 SCRAMBLE_HINT = "Do the moves above. SPACE when the scramble is finished"
@@ -63,8 +62,8 @@ def make_scramble(state: str, seed: int, count: int = SCRAMBLE_MOVES) -> tuple[s
 
 # --- state machine (pure) -----------------------------------------------------------------
 class Session:
-    """One clip = solved cube -> SPACE -> countdown -> scramble on camera -> SPACE (scramble
-    done) -> show all faces -> SPACE (stop) -> check the picture -> solve -> next scramble.
+    """One clip = solved cube -> SPACE -> recording starts at once, scramble on camera -> SPACE
+    (scramble done) -> show all faces -> SPACE (stop) -> check the picture -> solve -> next scramble.
 
     Every clip starts from SOLVED, so a mistake never carries into the next clip. The manifest
     entry records `scrambled_at` (seconds into the clip): from there on the state is known."""
@@ -102,7 +101,7 @@ class Session:
         elif self.phase == INTRO and go:
             self.phase = SCRAMBLE
         elif self.phase == SCRAMBLE and go:
-            self.phase, self.t0, self.stop_requested, self.scrambled_at = COUNTDOWN, now, False, None
+            self.phase, self.t0, self.stop_requested, self.scrambled_at = RECORDING, now, False, None
         elif self.phase == RECORDING and go and now - self.t0 >= MIN_REC_S:
             if self.scrambled_at is None:
                 self.scrambled_at = round(now - self.t0, 2)
@@ -115,10 +114,6 @@ class Session:
                 self._after_check(False, now)
         elif self.phase == SOLVE and go:
             self.phase = SCRAMBLE
-
-    def tick(self, now: float) -> None:
-        if self.phase == COUNTDOWN and now - self.t0 >= COUNTDOWN_S:
-            self.phase, self.t0 = RECORDING, now
 
     def recording_done(self, now: float) -> bool:
         return self.phase == RECORDING and (
@@ -258,18 +253,14 @@ def render(frame: np.ndarray, s: Session, now: float) -> np.ndarray:
         for i, ln in enumerate(_lines(SOLVE_MSG, w - 24, 0.7)):
             _put(img, ln, (12, 40 + 30 * i), 0.7, (0, 220, 255), 2)
         _nets(img, SOLVED, 120, 22)
-    elif s.phase in (COUNTDOWN, RECORDING):
-        if s.phase == COUNTDOWN:
-            left = max(0, int(np.ceil(COUNTDOWN_S - (now - s.t0))))
-            _put(img, f"Recording starts in {left}", (12, 30), 0.9, (0, 220, 255), 2)
-        else:
-            el = now - s.t0
-            cv2.rectangle(img, (0, 0), (w, 36), (0, 0, 200), -1)
-            step = "1/2 scramble" if s.scrambled_at is None else "2/2 show all faces"
-            txt = f"REC  {el:4.1f} s   {step}"
-            if s.seconds is not None:
-                txt += f"   (max {s.seconds:g} s)"
-            _put(img, txt, (10, 26), 0.8, (255, 255, 255), 2)
+    elif s.phase == RECORDING:
+        el = now - s.t0
+        cv2.rectangle(img, (0, 0), (w, 36), (0, 0, 200), -1)
+        step = "1/2 scramble" if s.scrambled_at is None else "2/2 show all faces"
+        txt = f"REC  {el:4.1f} s   {step}"
+        if s.seconds is not None:
+            txt += f"   (max {s.seconds:g} s)"
+        _put(img, txt, (10, 26), 0.8, (255, 255, 255), 2)
         _panel(img, s, 66, 0.6, _cross_x(w, 9) - 28)
         _cross(img, s.expected, _cross_x(w, 9), 42, 9, False)
         hint = SCRAMBLE_HINT if s.scrambled_at is None else SHOW_HINT
@@ -295,7 +286,6 @@ def run_collect(a) -> None:
         frame = cli._first_frame(cap, a.camera)
         while not s.quit and not (s.phase == DONE and time.monotonic() - s.t0 >= DONE_S):
             now = time.monotonic()
-            s.tick(now)
             if s.phase == RECORDING:
                 if writer is None:
                     part = out / (s.clip + ".part.mp4")
