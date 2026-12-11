@@ -32,7 +32,10 @@ def block_face_axis(block: int, R_frame: np.ndarray, R_shown: np.ndarray) -> tup
 
 def turn_evidence(block_probs: np.ndarray, R_frame: np.ndarray, R_shown: np.ndarray) -> np.ndarray:
     """(19,) log evidence: the 18 face moves in ALL_MOVES order (a face's moves share its value,
-    the direction is not observable), then NO_TURN."""
+    the direction is not observable), then NO_TURN. Raises ValueError on NaN block_probs (a frame
+    without a dense pose has no evidence; callers must skip it)."""
+    if np.isnan(block_probs).any():
+        raise ValueError("block_probs has NaN: no turn evidence without a dense pose")
     share: dict[tuple[int, frozenset[int]], float] = {}
     for k in range(len(ALL_BLOCKS)):
         key = block_face_axis(k, R_frame, R_shown)

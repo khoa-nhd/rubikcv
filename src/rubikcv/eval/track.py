@@ -299,6 +299,8 @@ def evaluate_block_check(sources: list[TurnSource], perceiver, cache: Path | Non
                          cfg: TrackerConfig) -> dict:
     items = []
     for src in sources:
+        if src.test:                                # the gate is a tuning decision: train split only
+            continue
         rec = read_records(src, perceiver, cache, tag)
         al = align_source(src, rec.probs)
         if al is None:

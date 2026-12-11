@@ -40,3 +40,11 @@ def test_turn_evidence_shares_face():
     assert np.isclose(ev[i], np.log(0.5))
     assert np.isclose(ev[18], np.log(0.2))
     assert ev[ALL_MOVES.index("L")] == np.log(0.01)
+
+
+def test_turn_evidence_rejects_nan():
+    import pytest
+    p = np.full(16, 0.05)
+    p[3] = np.nan
+    with pytest.raises(ValueError):
+        turn_evidence(p, I, I)

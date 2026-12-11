@@ -125,3 +125,18 @@ def test_block_check_scores_both_frames():
     shown = np.tile(np.eye(3), (F, 1, 1))
     out = block_check([(rec, shown, [(2, 6, (0, frozenset({1})))])])
     assert out == {"coord_R": 1.0, "R": 0.0, "frames": 2}
+
+
+def test_evaluate_block_check_skips_test_split(monkeypatch):
+    from rubikcv.eval import track as tk
+    seen = []
+
+    def fake_read(src, *a):
+        seen.append(src.name)
+        raise StopIteration                       # stop after recording which sources are read
+
+    monkeypatch.setattr(tk, "read_records", fake_read)
+    mk = lambda name, test: TurnSource(Path(name), 0.0, None, SOLVED, [], False, test, name)
+    with pytest.raises(StopIteration):
+        tk.evaluate_block_check([mk("a", True), mk("b", False)], None, None, "t", TrackerConfig())
+    assert seen == ["b"]
