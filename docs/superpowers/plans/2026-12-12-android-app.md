@@ -46,7 +46,15 @@
   - Golden vectors come from synthetic renders (`rubikcv.sim`) only, never from the user's camera frames or videos.
   - Never commit `data/`, `models/`, phone videos, or any file holding a person.
 - **Events:** the app emits the same event dicts as `src/rubikcv/events.py` (`PROTOCOL_VERSION = 1`), as JSON, so the viewer is unchanged apart from its transport.
-- **Tools:** Android Studio is installed (`C:/Program Files/Android/Android Studio`, SDK in `%LOCALAPPDATA%/Android/Sdk`). Build with the Gradle wrapper using Android Studio's bundled JBR as `JAVA_HOME`. Any new SDK package, Gradle download or app install on the phone is a download or install the user approves first.
+- **Tools:** Android Studio is installed (`C:/Program Files/Android/Android Studio`, SDK in `%LOCALAPPDATA%/Android/Sdk`). Build with the Gradle wrapper using Android Studio's bundled JBR as `JAVA_HOME`. Any new SDK package or Gradle download is a download the user approves first.
+- **Phone installs are done by the user, never by the agent.** Whenever a step needs the app on the M55, the agent:
+  1. builds `mobile/app/build/outputs/apk/debug/app-debug.apk` with `./gradlew :app:assembleDebug`;
+  2. stops and tells the user, in Vietnamese, which APK to install and what to look at after opening it;
+  3. waits for the user to say it is installed.
+
+  The user installs either by copying the APK to the phone and tapping it, or by running `adb install -r <apk>` themselves. The agent never runs `adb install`, `connectedAndroidTest` or Android Studio's Run on the phone.
+  - There are no `androidTest` instrumented tests: on-device checks are self-checks inside the app. They print one `RUBIKCV-CHECK <name> PASS|FAIL <detail>` line to logcat and also show it on screen.
+  - The agent may read results with `adb logcat -d -s RUBIKCV` (read-only) when the phone is on USB debugging, or the user sends a screenshot.
 - **Commits:** stage files by name. End every message with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
 
 ## Review Focus
@@ -283,7 +291,7 @@ git commit -m "feat: golden vectors for the Android port (synthetic renders only
 - Create: `mobile/app/src/main/kotlin/vn/rubikcv/Net.kt`.
 - Create: `mobile/app/src/main/kotlin/vn/rubikcv/BenchActivity.kt`.
 - Modify: `mobile/app/build.gradle.kts`: a Gradle task `copyModel` copies `../../models/v5/<onnx>` to `src/main/assets/model/perception.onnx` before `preBuild`, and fails with a clear message if the file is missing.
-- Test: `mobile/app/src/androidTest/kotlin/vn/rubikcv/NetTest.kt`, which loads `heads.json` from `androidTest/assets` through a Gradle copy of the golden folder.
+- Test: an on-device self-check in `BenchActivity` (no `androidTest`). Gradle copies `heads.json` from the golden folder into `src/main/assets/golden/`.
 
 **Interfaces:**
 - Produces: `class Net(context: Context, preferNnapi: Boolean = true)`, with:
@@ -292,10 +300,10 @@ git commit -m "feat: golden vectors for the Android port (synthetic renders only
   - `fun close()`.
   - Normalisation happens inside the model, so the input is RGB float 0–1, NCHW.
 
-- [ ] **Step 1: Write the failing instrumented test** `headsMatchGoldenOnDevice()`: max abs diff on each head ≤ 1e-2 with NNAPI and ≤ 1e-4 with CPU.
-- [ ] **Step 2: Run** `./gradlew :app:connectedDebugAndroidTest` with the M55 on USB debugging. Expected: FAIL (no `Net`). Installing on the phone is an install the user approves first.
+- [ ] **Step 1: Write the self-check** `checkHeads(net): String` in `BenchActivity`. It runs `heads.json`'s input and logs `RUBIKCV-CHECK heads PASS|FAIL provider=<p> maxdiff=<d>`; it passes when the max abs diff on each head is ≤ 1e-2 with NNAPI and ≤ 1e-4 with CPU. Before `Net` exists the build must fail to compile; that is the failing state.
+- [ ] **Step 2: Run** `./gradlew :app:assembleDebug`. Expected: compile FAIL (unresolved `Net`).
 - [ ] **Step 3: Implement `Net`.** Try `SessionOptions.addNnapi()`; if session creation throws, or the golden check in `BenchActivity` exceeds the tolerance, fall back to CPU with 4 threads. Also implement `BenchActivity`: 300 runs of `Net.run` on the golden input, showing the median and p90 ms per provider.
-- [ ] **Step 4: Run** the test, then the bench on the M55. Expected: the test PASSes. Record the median ms (NNAPI and CPU) in the commit message. **If the best median is above 12 ms, tell the user**: 60 fps then needs the frame-skipping fallback in Task 8.
+- [ ] **Step 4: Build the APK, then stop for the user.** Ask the user to install `app-debug.apk` on the M55 and open **Bench**. When they confirm, read the `RUBIKCV-CHECK heads` line and the bench lines from logcat, or from their screenshot. Expected: PASS. Record the median ms (NNAPI and CPU) in the commit message. **If the best median is above 12 ms, tell the user**: 60 fps then needs the frame-skipping fallback in Task 8.
 - [ ] **Step 5: Commit**: `feat: on-device perception net with NNAPI fallback and bench`.
 
 ### Task 8: Camera 60 fps pipeline
@@ -305,7 +313,7 @@ git commit -m "feat: golden vectors for the Android port (synthetic renders only
 - Create: `mobile/app/src/main/kotlin/vn/rubikcv/LiveActivity.kt`.
 - Create: `mobile/app/src/main/kotlin/vn/rubikcv/Intrinsics.kt`.
 - Modify: `mobile/app/src/main/AndroidManifest.xml`: CAMERA permission; `LiveActivity` as the launcher.
-- Test: `mobile/core/src/test/kotlin/rubikcv/FrameGateTest.kt` (pure logic) and `mobile/app/src/androidTest/kotlin/vn/rubikcv/CameraFeedTest.kt`.
+- Test: `mobile/core/src/test/kotlin/rubikcv/FrameGateTest.kt` (pure logic), plus an on-device self-check `checkCamera()` in `LiveActivity` (no `androidTest`).
 
 **Interfaces:**
 - Consumes: `LivePipeline` (Task 6), `Net` (Task 7), `cropMatrix` (Task 5).
@@ -321,10 +329,10 @@ git commit -m "feat: golden vectors for the Android port (synthetic renders only
 
 - [ ] **Step 1: Write the failing tests.**
   - `FrameGateTest.dropsWhileOverBudget()`: budget 16.7; process times 10, 30, 10 → admits frames 1, 2, 4 of 1..4 at 60 fps.
-  - `CameraFeedTest.delivers60fpsUpright()`: on the M55, 3 s of frames; measured fps ≥ 55, frames portrait-upright (`height > width` in portrait), and timestamps strictly increasing.
+  - Self-check `checkCamera()`: over the first 3 s of frames it logs `RUBIKCV-CHECK camera PASS|FAIL fps=<f> size=<w>x<h> monotonic=<bool>`. It passes when fps ≥ 55, frames are portrait-upright (`height > width` in portrait), and timestamps are strictly increasing.
 - [ ] **Step 2: Run.** Expected: FAIL.
 - [ ] **Step 3: Implement** `CameraFeed`, `intrinsics`, `FrameGate`. `LiveActivity` wires `CameraFeed`, `FrameGate`, `LivePipeline` (using `Net` and `cropMatrix`) and the event sink (a log for now). The analysis runs on one background executor.
-- [ ] **Step 4: Run** both tests. Expected: PASS. If the M55 does not grant a 60–60 range, log the supported ranges, use the highest fixed range, and tell the user the number.
+- [ ] **Step 4: Run** `./gradlew :core:test` (FrameGate PASS), build the APK, and **stop for the user**: ask them to install it, open the app, and hold the phone still for 5 s. Then read `RUBIKCV-CHECK camera`. Expected: PASS. If the M55 does not grant a 60–60 range, log the supported ranges, use the highest fixed range, and tell the user the number.
 - [ ] **Step 5: Commit**: `feat: 60 fps camera feed with keep-latest and frame gate`.
 
 ### Task 9: WebView viewer and JS bridge
@@ -349,7 +357,7 @@ git commit -m "feat: golden vectors for the Android port (synthetic renders only
   - `main uses BridgeClient when RubikBridge exists`.
 - [ ] **Step 2: Run** `cd web && npm test`. Expected: the new cases FAIL.
 - [ ] **Step 3: Implement** `BridgeClient`, the `main.js` choice and the Kotlin sink.
-- [ ] **Step 4: Run** `npm test` (all PASS), then `./gradlew :app:assembleDebug`, install, and check on the phone that the 3D cube shows and follows the cube.
+- [ ] **Step 4: Run** `npm test` (all PASS), then `./gradlew :app:assembleDebug`, and **stop for the user**: ask them to install the APK and say whether the 3D cube shows and follows the real cube (a screenshot helps).
 - [ ] **Step 5: Commit**: `feat: viewer runs in the app WebView through a JS bridge`.
 
 ### Task 10: On-device live test and report
@@ -364,7 +372,7 @@ git commit -m "feat: golden vectors for the Android port (synthetic renders only
 - [ ] **Step 1: Write the failing test.** `mobile/core/src/test/kotlin/rubikcv/SessionLogTest.kt::writesCsvHeaderAndRows()`: header `ts,perceive_ms,decode_ms,dropped`, then one row per `timing` call, and one line per `append`.
 - [ ] **Step 2: Run.** Expected: FAIL.
 - [ ] **Step 3: Implement** the writer and hook it in.
-- [ ] **Step 4: Run** the test (PASS). **Then, with the user and the phone plugged into power:**
+- [ ] **Step 4: Run** the test (PASS), build the APK, and **stop for the user to install it**. **Then, with the user and the phone plugged into power:**
   - three sessions: the slow 12-move sequence, the fast 12-move sequence, and a free solve;
   - pull the logs;
   - compute fps, p50/p90 perceive and decode ms, dropped share, and the committed moves against the written sequence (edit distance).
