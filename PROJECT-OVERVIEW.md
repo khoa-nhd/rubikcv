@@ -49,6 +49,7 @@ Stack: Python >=3.10, numpy, scipy, OpenCV, websockets, torch (training), onnxru
 - Uncommitted edits in `collect.py` and `tests/test_collect.py` are the user's; do not commit without asking.
 
 ## Active work
+- [observed-mirror] 2026-12-17: project resumed with a new direction: visible faces are truth, hidden faces inferred as a legal 20-piece state (spec `docs/superpowers/specs/2026-12-17-observed-mirror-design.md`). Plans written, none run: `2026-12-17-step0-baseline.md` -> `2026-12-17-inference.md` -> `2026-12-17-mvp1-app.md`; later stages outlined in `2026-12-17-observed-mirror-roadmap.md`. Android plan on hold. Next: run Step 0 in a new session.
 - [paused] 2026-12-11: project paused by the user; pushed public to https://github.com/khoa-nhd/rubikcv (default branch v2-m1-perception). Private real frames removed from history (backup + pre-rewrite bundle in D:/DangKhoa/project/rubikcv-backup). To resume: plans realtime-speed-p0 and camera-domain-finetune (not started); plug in the charger before any live test.
 - [solve-eval] `data/mydata/solve-eval/`: known-state windows cut from the 21 solve videos (start 0-0.7 s = scramble state, end T-1.0..T-0.3 s = solved); made by `python tools/make_solve_eval.py` (uncommitted) — next: commit the tool if the user wants it — 2026-12-08
 - [live-mirror] done to 5f2fd95 (run-v2 live turns, `--record`, evidence-based identity); webcam 2026-12-10: shaky, 13-15 fps, moves often missed (v5 limit) — next: v6; live speed plan — 2026-12-10
